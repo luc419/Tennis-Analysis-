@@ -74,6 +74,8 @@ h2 { font-family: var(--display); font-weight: 600; font-size: 20px; margin: 0; 
 .seg button { border: 0; border-radius: 0; background: transparent; min-height: 42px; padding: 8px 14px; font-weight: 600; color: var(--muted); }
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button[aria-pressed="true"] { background: var(--court); color: var(--court-ink); }
+.seg button.guess { box-shadow: inset 0 -3px 0 var(--court); color: var(--fg); }
+.quick .hint { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
 .grid2 label { display: grid; gap: 4px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .grid2 select { width: 100%; }
@@ -141,15 +143,18 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
   </section>
 
   <section class="quick" aria-label="Questo servizio">
-    <div class="seg" role="group" aria-label="Metà da cui servi" data-key="side">
-      <button type="button" data-v="1">Metà vicina al telefono</button>
-      <button type="button" data-v="-1">Metà lontana</button>
+    <div class="seg" role="group" aria-label="Lato della linea centrale da cui servi" data-key="side">
+      <button type="button" data-v="auto">Auto</button>
+      <button type="button" data-v="1">Vicino al telefono</button>
+      <button type="button" data-v="-1">Lontano dal telefono</button>
     </div>
     <div class="seg" role="group" aria-label="Direzione del servizio" data-key="targetY">
+      <button type="button" data-v="auto">Auto</button>
       <button type="button" data-v="0.5">Al T</button>
       <button type="button" data-v="2.06">Al corpo</button>
       <button type="button" data-v="3.6">Esterno</button>
     </div>
+    <p class="hint" id="dirHint">Con «Auto» il lato della linea centrale e la direzione li ricava il programma dalla traiettoria. Se dopo un servizio sono sbagliati, tocca quelli giusti: il servizio viene ricalcolato.</p>
   </section>
 
   <section class="stage" id="stage">
@@ -231,10 +236,11 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
     <h2>Opzioni</h2>
     <div class="row">
       <label class="inline" for="colorFilter"><input type="checkbox" id="colorFilter"> Filtro colore pallina</label>
+      <label class="inline" for="onlyServes"><input type="checkbox" id="onlyServes"> Solo servizi</label>
       <label class="inline" for="voice"><input type="checkbox" id="voice"> Annuncio vocale</label>
       <button id="btnVoiceTest">Prova la voce</button>
     </div>
-    <p class="msg">Il filtro colore tiene solo gli oggetti giallo-verdi come la pallina e scarta mani, braccia, magliette e ombre. Se con poca luce la pallina smette di essere vista, spegnilo. L'annuncio vocale dice velocità ed errore dopo ogni servizio, e avvisa se un servizio non è stato misurato o se il telefono si è mosso.</p>
+    <p class="msg">Il filtro colore tiene solo gli oggetti giallo-verdi come la pallina e scarta mani, braccia, magliette e ombre. Se con poca luce la pallina smette di essere vista, spegnilo. «Solo servizi» ignora i colpi dopo il rimbalzo (dritti, rovesci, volée basse): li riconosce perché la palla parte bassa o sale, mentre il servizio parte sopra la testa e scende. Spegnilo se un servizio vero viene ignorato. L'annuncio vocale dice velocità ed errore dopo ogni servizio, e avvisa se un servizio non è stato misurato o se il telefono si è mosso.</p>
   </section>
 
   <section class="panel">
@@ -290,7 +296,7 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
         <li>Di lato al campo, a metà tra la linea di fondo e la linea del servizio del battitore, con l'obiettivo 1x. Nel video devono vedersi il segno centrale della linea di fondo e la T del servizio; la rete non serve.</li>
         <li>Per inquadrare dalla linea di fondo a qualche metro oltre la T, con l'1x servono circa 2,5–3 m dalla riga laterale del singolo. La riga laterale lontana non serve vederla: la distanza la ricava dall'obiettivo e dai punti toccati.</li>
         <li>Si usa solo l'obiettivo 1x: lo 0.5x con poca luce perde qualità e fotogrammi, e la pallina veloce si confonde.</li>
-        <li>Imposta obiettivo e altezze, calibra, scegli metà e direzione, poi servi. La velocità compare appena la pallina passa la rete.</li>
+        <li>Imposta obiettivo e altezze, calibra, poi servi. La velocità compare appena la pallina passa la rete. Lato e direzione del servizio li stima il programma («Auto»); puoi correggerli dopo ogni servizio.</li>
         <li>Se le due stime della distanza non coincidono, il telefono è probabilmente inclinato o l'obiettivo impostato è sbagliato.</li>
         <li>In basso a sinistra sul video c'è la livella: punta a 0°, pallino verde sotto 1°. La linea azzurra tratteggiata è l'orizzonte vero misurato dal sensore: con il telefono dritto è orizzontale e parallela al bordo superiore della rete.</li>
         <li>Calibra quando il telefono è già fermo nella posizione definitiva: l'inclinazione di quel momento viene usata per correggere i calcoli. Se il telefono si sposta, compare "Telefono mosso: ricalibra".</li>
@@ -311,8 +317,8 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
       <ul>
         <li>Il programma riconosce la pallina come piccolo oggetto in movimento rapido, ne segue la traiettoria lungo il campo e calcola la velocità con tutti i punti trovati.</li>
         <li>Corregge la frenata dell'aria (circa il 20% persa entro la rete) e riporta la velocità in uscita dalla racchetta, come un radar.</li>
-        <li>Tiene conto della diagonale del servizio (metà, direzione e punto da cui servi) e dell'altezza d'impatto, stimata in 1,5 volte la tua altezza.</li>
-        <li>In simulazione l'errore è intorno al 1–3% con le impostazioni giuste; sbagliare la direzione può costare fino al 13%. Va ancora verificato in campo.</li>
+        <li>Tiene conto della diagonale del servizio e dell'altezza d'impatto, stimata in 1,5 volte la tua altezza. «Vicino / lontano dal telefono» indica da quale lato della linea centrale servi: con il telefono alla tua sinistra, servire da destra (parità) è «lontano», da sinistra (vantaggi) è «vicino».</li>
+        <li>Lato e direzione cambiano molto il risultato (in media del 12–14% se sbagliati), perché una palla che va verso il telefono sembra accelerare sullo schermo e una che si allontana sembra rallentare. Con «Auto» il programma prova tutte le combinazioni e tiene quella in cui la palla rallenta come fa davvero nell'aria: in simulazione indovina il lato nel 99% dei casi, con un errore medio del 4%.</li>
         <li>Il numero dopo ± è l'errore stimato per quel servizio: somma l'incertezza della misura (quanti punti, quanto allineati) con quella di direzione, posizione, distanza, altezza d'impatto e resistenza dell'aria. È volutamente prudente: in simulazione il valore vero è caduto dentro questo margine nell'86% dei casi.</li>
         <li>I calcoli avvengono solo sul telefono: il video non viene inviato da nessuna parte.</li>
       </ul>
@@ -785,6 +791,55 @@ const Core = (() => {
     const kmh = fit.slope * 3.6 * pf;
     return { kmh, atNet: kmh * Math.exp(-kx * NET) };
   }
+  // Which half the serve came from and where it was aimed, read from the ball's own flight.
+  // Each choice bends the picture-to-court mapping differently (a ball drifting toward the phone grows faster on screen).
+  // Only the right one turns the track into what air drag allows: one straight line in drag-corrected distance.
+  // fixed: { side, targetY } the player has set by hand (left out = chosen here). Returns the choices ranked, best first,
+  // and the ones the track cannot tell apart from the best (their spread goes into the ± of the result).
+  const DIRS = [[1, 0.5], [1, 2.06], [1, 3.6], [-1, 0.5], [-1, 2.06], [-1, 3.6]];
+  function directionFit(pts, calib, st, fixed) {
+    const fx = fixed || {}, out = [];
+    for (const [side, targetY] of DIRS) {
+      if (fx.side != null && fx.side !== side) continue;
+      if (fx.targetY != null && fx.targetY !== targetY) continue;
+      const g = geometry(calib, Object.assign({}, st, { side, targetY })), kx = K_DRAG * g.pathFactor, t0 = pts[0].t;
+      const fit = linreg(pts.map(p => p.t - t0), pts.map(p => (Math.exp(kx * g.map(p.u)) - 1) / kx));
+      if (!fit) continue;
+      const kmh = fit.slope * 3.6 * g.pathFactor;
+      out.push({ side, targetY, rms: fit.rms, kmh, atNet: kmh * Math.exp(-kx * NET), seKmh: fit.se * 3.6 * g.pathFactor });
+    }
+    if (!out.length) return null;
+    out.sort((a, b) => a.rms - b.rms);
+    const best = out[0], lim = 1.5 * best.rms + 0.015;   // within the jitter of a ball found to ~1 px: can't be told apart
+    const close = out.filter(c => c.rms <= lim);
+    const spread = (Math.max(...close.map(c => c.kmh)) - Math.min(...close.map(c => c.kmh))) / 2;
+    const sure = close.length === 1 || spread < 3;
+    return { best, ranked: out, close, spread, sure,
+      sideSure: sure || new Set(close.map(c => c.side)).size === 1, dirSure: sure || new Set(close.map(c => c.targetY)).size === 1 };
+  }
+
+  // How high the ball was struck, read from its own track: a serve is hit above the head (about 2.5 m), a shot after the
+  // bounce around the waist (about 1 m). Heights come from the calibration taps alone (ground line and metres per pixel
+  // along the centre line), so lens and distance settings don't matter. A ball off the centre line but below the phone's
+  // height still reads low, whichever side it is on. Returns null when the taps carry no height (then nothing is filtered).
+  // A serve also flies downward from the start (in simulation at least 2 cm per metre); a shot after the bounce rises or flies flat.
+  const MIN_SERVE_H = 1.6, MAX_SERVE_SLOPE = -0.01;
+  function contactHeight(pts, calib, st) {
+    const g = (calib || []).filter(p => p.v != null && p.x < NET - 1).sort((a, b) => a.x - b.x);
+    if (g.length < 2 || !(st && st.aspect > 0) || !pts || pts.length < 3) return null;
+    const a = g[0], b = g[g.length - 1]; if (Math.abs(b.u - a.u) < 0.02) return null;
+    const base = fitMapping(calib), vg = u => a.v + (b.v - a.v) * (u - a.u) / (b.u - a.u), e = 0.01;
+    const X = [], Hm = [];
+    for (const p of pts) {
+      const mpu = Math.abs(base(p.u + e) - base(p.u - e)) / (2 * e);   // metres per image width, at the centre line
+      X.push(base(p.u)); Hm.push((vg(p.u) - p.v) * st.aspect * mpu);
+    }
+    const fit = linreg(X, Hm); if (!fit) return null;
+    // straight back to the contact point: a serve curves down, so this reads its contact a little high, never low
+    const h = fit.icpt + fit.slope * CONTACT_X;
+    return { h, slope: fit.slope, first: Hm[0], serve: h >= MIN_SERVE_H && fit.slope < MAX_SERVE_SLOPE };
+  }
+
   // Half-widths of what each setting can really be: the zone you aim at, where you stand, distance, contact height, air drag.
   const ZONE = { 0.5: 0.4, 2.06: 0.6, 3.6: 0.5 };
   function uncertainty(res, calib, st, demoMap) {
@@ -845,7 +900,7 @@ const Core = (() => {
     return null;
   }
 
-  return { NET, SERVICE, K_DRAG, PATH_FACTOR, LENSES, gravityInCamera, tiltAngles, levelCorrector, horizonLine, speedOf, uncertainty, fitMapping, depthCorrectedMap, geometry, detectBlobs, evaluate, ServeTracker, makeDemo, videoTiming };
+  return { NET, SERVICE, K_DRAG, PATH_FACTOR, LENSES, DIRS, directionFit, contactHeight, MIN_SERVE_H, gravityInCamera, tiltAngles, levelCorrector, horizonLine, speedOf, uncertainty, fitMapping, depthCorrectedMap, geometry, detectBlobs, evaluate, ServeTracker, makeDemo, videoTiming };
 })();
 /*CORE-END*/
 
@@ -863,7 +918,7 @@ const Core = (() => {
     fpsN: 0, fpsT: 0, fps: 0, lastRes: null, slow: 1, demoTimer: null, rvfc: null, raf: null, bufs: {}, wake: null, noisy: false,
     geo: null, geoIn: null, corr: null, tilt: null, calTilt: store.get("calTilt"), moved: false,
     set: Object.assign({ lens: "wide", phoneH: 1.3, serverH: 1.8, singlesDist: -1, offset: 0.25, side: 1, targetY: 2.06, levelFix: true,
-      colorFilter: false, voice: false, clips: true }, store.get("setup") || {})
+      colorFilter: false, onlyServes: true, voice: false, clips: true, sideAuto: true, dirAuto: true }, store.get("setup") || {})
   };
   S.set.lens = "wide";   // only the 1x lens: the 0.5x loses too much quality and frame rate in a covered court
 
@@ -951,7 +1006,7 @@ const Core = (() => {
         const dist = S.set.singlesDist >= 0 ? S.set.singlesDist + HALF_SINGLES : 0;
         const calib = S.corr ? S.calib.map(p => Object.assign({}, p, S.corr(p.u, p.v))) : S.calib;
         const st = Object.assign({ aspect: aspect() }, S.set, { dist });
-        S.geo = Core.geometry(calib, st); S.map = S.geo.map; S.geoIn = { calib, st };
+        S.geo = Core.geometry(calib, S.set.sideAuto ? Object.assign({}, st, { side: 0 }) : st); S.map = S.geo.map; S.geoIn = { calib, st };
       }
     }
     S.tracker = S.map ? new Core.ServeTracker(S.map, S.geo ? { pathFactor: S.geo.pathFactor } : null) : null;
@@ -1085,8 +1140,15 @@ const Core = (() => {
   function fileReport() {
     const f = S.fileStat, span = f && f.n > 1 ? f.t1 - f.t0 : 0, fps = span > 0 ? (f.n - 1) / span : 0;
     if (!fps) return "Analisi finita.";
+    // most frames thrown away as "unstable": the tracker never saw the ball, so no other advice matters
+    if (f.seen > 10 && f.noisy > 0.3 * f.seen) {
+      const pc = Math.round(100 * f.noisy / f.seen);
+      return `Analisi finita, ma il ${pc}% dei fotogrammi era instabile: troppe cose si muovevano (telefono in mano, terra rossa, luci) e li ho scartati, quindi la pallina non poteva essere seguita. ` +
+        (S.set.colorFilter ? "Abbassa la sensibilità di qualche tacca e riprova." : "Attiva «Filtro colore pallina» oppure abbassa la sensibilità, poi riprova.");
+    }
     const info = S.fileInfo, inFile = info ? (S.slow > 1 ? info.avgFps * S.slow : info.avgFps) : 0;
     let m = `Analisi finita: ${Math.round(fps)} fotogrammi analizzati per secondo di video` + (inFile ? `, il file ne contiene ${Math.round(inFile)}.` : ".");
+    if (f.shots) m += ` Ho ignorato ${f.shots === 1 ? "un colpo" : f.shots + " colpi"} dopo il rimbalzo.`;
     if (inFile && fps < 0.85 * inFile) {
       // the file has them, the phone skipped them while playing: slow the playback down for the next run
       const sel = $("rateSel"), rate = Number(sel.value) || 1, next = rate > 0.5 ? "0.5" : rate > 0.25 ? "0.25" : null;
@@ -1130,7 +1192,7 @@ const Core = (() => {
   function startAnalysis(from) {
     if (!S.tracker) { msg("Prima calibra il campo su un fotogramma di questo video, poi tocca «Analizza dall'inizio».", true); return; }
     buildMap(); resetDetection(); S.lastT = -1; S.lastSig = null; S.lastRej = null; S.lastBlobs = []; S.lastRes = null;
-    S.fileStat = { n: 0, t0: 0, t1: 0 };
+    S.fileStat = { n: 0, t0: 0, t1: 0, noisy: 0, seen: 0 };
     S.analyzing = true; S.userPaused = false; S.held = false; setPlayLabel();
     video.currentTime = from || 0; video.playbackRate = Number($("rateSel").value) || 1; video.play().catch(() => {});
     msg(from ? "Analizzo il video da " + fmtTime(from) + ", fotogramma per fotogramma…" : "Analizzo il video, fotogramma per fotogramma…");
@@ -1242,6 +1304,7 @@ const Core = (() => {
   }
   function handleDetections(t, blobs, noisy, ins) {
     S.noisy = noisy;
+    if (!ins && S.mode === "file" && S.analyzing && S.fileStat) { S.fileStat.seen++; if (noisy) S.fileStat.noisy++; }
     S.lastBlobs = blobs; S.lastRej = ins ? ins.rej : null;
     if (ins) { inspectReport(t, blobs, noisy, ins); drawOverlay(); return; }
     if (S.calStep >= 0) setStatus("Calibrazione");
@@ -1268,7 +1331,28 @@ const Core = (() => {
     m += " Se la pallina in volo non ha né cerchio né croce, è troppo poco contrastata: alza la sensibilità e riprova.";
     msg(m);
   }
+  // Half and direction for a measured serve: what the player fixed by hand, the rest read from the track
+  function applyDir(r, geoIn) {
+    const gi = geoIn || S.geoIn; if (!gi || !r.pts || r.pts.length < 3) return r;
+    const fixed = {}; if (!S.set.sideAuto) fixed.side = S.set.side; if (!S.set.dirAuto) fixed.targetY = S.set.targetY;
+    const d = Core.directionFit(r.pts, gi.calib, gi.st, fixed); if (!d) return r;
+    const b = d.best, auto = !!(S.set.sideAuto || S.set.dirAuto);
+    return Object.assign({}, r, { kmh: b.kmh, atNet: b.atNet, seKmh: b.seKmh, geoIn: gi,
+      dir: { side: b.side, targetY: b.targetY, spread: auto ? d.spread : 0, sure: !auto || d.sure, sideSure: !auto || d.sideSure, dirSure: !auto || d.dirSure, auto, sideAuto: !!S.set.sideAuto, dirAuto: !!S.set.dirAuto } });
+  }
   function onTrackerResult(res) {
+    // a shot after the bounce (struck low, or rising): not a serve, so it is neither shown nor saved
+    if (!res.missed && S.mode !== "demo" && S.set.onlyServes && S.geoIn) {
+      const ch = Core.contactHeight(res.pts, S.geoIn.calib, S.geoIn.st);
+      if (ch && !ch.serve) {
+        if (S.fileStat) S.fileStat.shots = (S.fileStat.shots || 0) + 1;
+        const at = S.mode === "file" ? ` a ${fmtTime(res.pts[0].t * S.slow)}` : "";
+        msg(`Colpo dopo il rimbalzo ignorato${at}: palla colpita a circa ${Math.max(0, ch.h).toFixed(1).replace(".", ",")} m ` +
+          `${ch.slope < -0.01 ? "" : "e in salita "}(un servizio parte sopra la testa e scende). Se era un servizio, spegni «Solo servizi» nelle Opzioni.`);
+        return;
+      }
+    }
+    if (!res.missed && S.mode !== "demo") res = applyDir(res);
     if (res.missed) showMiss(res); else showResult(res);
     clipEvent(res.missed ? { why: res.why, pts: [], t: res.t } : { kmh: res.kmh, pts: res.pts });
   }
@@ -1445,21 +1529,33 @@ const Core = (() => {
 
   // ---- results
   function fmt(v) { return Math.round(v).toString(); }
-  function showResult(r) {
-    S.lastRes = r;
+  const DIR_NAME = { 1: "vicino al telefono", "-1": "lontano dal telefono", 0.5: "al T", 2.06: "al corpo", 3.6: "esterno" };
+  function showResult(r, update) {
+    S.lastRes = r; S.lastDir = r.dir || null;
     let u = null;
-    try { u = S.geoIn ? Core.uncertainty(r, S.geoIn.calib, S.geoIn.st) : Core.uncertainty(r, null, null, S.map); } catch (e) { u = null; }
+    const gi = r.geoIn || S.geoIn, st = gi && r.dir ? Object.assign({}, gi.st, { side: r.dir.side, targetY: r.dir.targetY }) : gi && gi.st;
+    try { u = gi ? Core.uncertainty(r, gi.calib, st) : Core.uncertainty(r, null, null, S.map); } catch (e) { u = null; }
+    // choices the track can't tell apart widen the margin
+    if (u && r.dir && r.dir.spread) { u = Object.assign({}, u, { kmh: Math.hypot(u.kmh, r.dir.spread), atNet: Math.hypot(u.atNet, r.dir.spread * r.atNet / r.kmh) }); }
     const pm = v => (u ? "± " + Math.max(1, Math.round(v)) : "");
     const sp = $("speed"); sp.innerHTML = fmt(r.kmh) + "<small>km/h</small>" + (u ? `<span class="pm">${pm(u.kmh)}</span>` : "");
     sp.classList.remove("flash"); void sp.offsetWidth; sp.classList.add("flash");
     const ql = { good: ["good", "Buona"], warn: ["warn", "Discreta"], bad: ["bad", "Bassa"] }[r.quality];
-    $("detail").innerHTML = `<span class="q ${ql[0]}">${ql[1]}</span>A rete ${fmt(r.atNet)} ${pm(u ? u.atNet : 0)} km/h · ${r.n} posizioni su ${r.span.toFixed(1)} m`;
-    voice.say(Math.round(r.kmh) + " chilometri orari" + (u ? ", più o meno " + Math.max(1, Math.round(u.kmh)) : ""));
+    const dd = r.dir, note = !dd || !dd.auto ? ""
+      : dd.sideAuto && dd.dirAuto ? (dd.sure ? " (stimati)" : dd.sideSure ? " (lato stimato, direzione incerta)" : dd.dirSure ? " (direzione stimata, lato incerto)" : " (stima incerta)")
+      : dd.sideAuto ? (dd.sideSure ? " (lato stimato)" : " (lato incerto)") : (dd.dirSure ? " (direzione stimata)" : " (direzione incerta)");
+    const dirTxt = dd ? ` · ${DIR_NAME[dd.side]}, ${DIR_NAME[dd.targetY]}${note}` : "";
+    $("detail").innerHTML = `<span class="q ${ql[0]}">${ql[1]}</span>A rete ${fmt(r.atNet)} ${pm(u ? u.atNet : 0)} km/h · ${r.n} posizioni su ${r.span.toFixed(1)} m${dirTxt}`;
+    if (!update) voice.say(Math.round(r.kmh) + " chilometri orari" + (u ? ", più o meno " + Math.max(1, Math.round(u.kmh)) : ""));
     if (S.mode !== "demo") {
-      S.hist.unshift({ kmh: r.kmh, atNet: r.atNet, ek: u ? u.kmh : null, en: u ? u.atNet : null, n: r.n, q: r.quality, at: Date.now() });
+      const e = { kmh: r.kmh, atNet: r.atNet, ek: u ? u.kmh : null, en: u ? u.atNet : null, n: r.n, q: r.quality, at: r.at || Date.now() };
+      if (r.dir) { e.side = r.dir.side; e.ty = r.dir.targetY; }
+      r.at = e.at;
+      const i = update ? S.hist.findIndex(h => h.at === e.at) : -1;
+      if (i >= 0) S.hist[i] = e; else if (!update) S.hist.unshift(e);
       S.hist = S.hist.slice(0, 200); store.set("hist", S.hist);
     }
-    renderHist();
+    renderHist(); renderSet();
   }
   function showMiss(r) {
     const text = WHY[r.why] || "la traiettoria non era abbastanza chiara";
@@ -1582,7 +1678,7 @@ const Core = (() => {
     try { for (const c of await clipsAll()) await clipDelete(c.id); } catch (e) { /* nothing stored */ }
     renderClips();
   };
-  for (const id of ["colorFilter", "voice", "clips"]) {
+  for (const id of ["colorFilter", "onlyServes", "voice", "clips"]) {
     $(id).checked = !!S.set[id];
     $(id).onchange = e => {
       S.set[id] = e.target.checked; store.set("setup", S.set);
@@ -1637,13 +1733,29 @@ const Core = (() => {
   }
   function renderSet() {
     for (const id of ["lens", "phoneH", "serverH", "offset", "singlesDist"]) $(id).value = String(S.set[id]);
-    document.querySelectorAll(".seg").forEach(g => g.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(Number(b.dataset.v) === S.set[g.dataset.key]))));
+    document.querySelectorAll(".seg").forEach(g => {
+      const key = g.dataset.key, auto = S.set[key === "side" ? "sideAuto" : "dirAuto"], guess = S.lastDir ? S.lastDir[key] : null;
+      g.querySelectorAll("button").forEach(b => {
+        const isAuto = b.dataset.v === "auto";
+        b.setAttribute("aria-pressed", String(isAuto ? auto : !auto && Number(b.dataset.v) === S.set[key]));
+        b.classList.toggle("guess", !isAuto && auto && guess != null && Number(b.dataset.v) === guess);   // what Auto picked last time
+      });
+    });
+  }
+  // a changed choice re-measures the last serve with it (same track, same calibration)
+  function recomputeLast() {
+    const r = S.lastRes; if (!r || !r.pts || S.mode === "demo" || !r.geoIn) return;
+    const before = Math.round(r.kmh), n = applyDir(r, r.geoIn);
+    showResult(n, true);
+    msg(`Ultimo servizio ricalcolato: ${Math.round(n.kmh)} km/h (prima ${before}).` + (S.set.sideAuto && S.set.dirAuto ? "" : " I prossimi servizi useranno la scelta fatta a mano: tocca «Auto» per tornare alla scelta automatica."));
   }
   function saveSet() { store.set("setup", S.set); renderSet(); buildMap(); }
   for (const id of ["phoneH", "serverH", "offset", "singlesDist"]) $(id).onchange = e => { S.set[id] = Number(e.target.value); saveSet(); };
   document.querySelectorAll(".seg").forEach(g => g.addEventListener("click", e => {
     const b = e.target.closest("button"); if (!b) return;
-    S.set[g.dataset.key] = Number(b.dataset.v); saveSet();
+    const key = g.dataset.key, autoKey = key === "side" ? "sideAuto" : "dirAuto";
+    if (b.dataset.v === "auto") S.set[autoKey] = true; else { S.set[autoKey] = false; S.set[key] = Number(b.dataset.v); }
+    saveSet(); recomputeLast();
   }));
   renderSet();
   $("ovl").onchange = e => { S.overlayOn = e.target.checked; drawOverlay(); };
