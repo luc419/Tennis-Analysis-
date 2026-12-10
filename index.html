@@ -171,16 +171,19 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
       <button class="primary" id="btnCam">Fotocamera</button>
       <label class="filebtn" id="fileLbl">Video registrato<input type="file" id="file" accept="video/*"></label>
       <button class="ball" id="btnDemo">Demo servizio</button>
-      <button id="btnPlay" hidden>Analizza dall'inizio</button>
-      <button id="btnHere" hidden>Analizza da qui</button>
       <button id="btnStop">Ferma</button>
     </div>
+    <!-- the slider row must never move: the buttons that come and go while you scrub sit below it, not above -->
     <div class="row" id="seekRow" hidden>
       <button id="btnBack" aria-label="Fotogramma precedente">◀</button>
       <input type="range" id="seek" min="0" max="1" step="0.001" value="0" aria-label="Posizione nel video" style="flex: 1; min-width: 120px">
       <button id="btnFwd" aria-label="Fotogramma successivo">▶</button>
-      <span class="muted" id="seekTime">0:00,00</span>
+      <span class="muted" id="seekTime" style="font-variant-numeric: tabular-nums">0:00,00</span>
       <span class="muted" id="fileInfo"></span>
+    </div>
+    <div class="row" id="playRow" hidden>
+      <button id="btnPlay">Analizza dall'inizio</button>
+      <button id="btnHere" disabled>Analizza da qui</button>
     </div>
     <div class="row" id="camRow" hidden>
       <label class="inline" for="camSel">Obiettivo</label>
@@ -1047,7 +1050,7 @@ const Core = (() => {
     S.analyzing = S.held = S.userPaused = S.stepping = false; S.lastRej = null; S.lastBlobs = [];
     video.onseeked = video.ontimeupdate = video.onended = video.onloadedmetadata = null;
     video.hidden = true; demoView.hidden = true; $("empty").hidden = false;
-    $("btnPlay").hidden = true; $("btnHere").hidden = true; $("btnStop").textContent = "Ferma"; $("fileRow").hidden = true; $("seekRow").hidden = true;
+    $("playRow").hidden = true; $("btnStop").textContent = "Ferma"; $("fileRow").hidden = true; $("seekRow").hidden = true;
     setStatus("Fermo"); drawOverlay();
   }
   async function keepAwake() { try { if (navigator.wakeLock) S.wake = await navigator.wakeLock.request("screen"); } catch (e) { /* not allowed here */ } }
@@ -1102,7 +1105,7 @@ const Core = (() => {
     stopAll();
     video.src = URL.createObjectURL(file); video.hidden = false; $("empty").hidden = true;
     S.mode = "file"; S.slow = Number($("slowSel").value) || 1;
-    $("fileRow").hidden = false; $("seekRow").hidden = false; $("btnPlay").hidden = false; $("btnStop").textContent = "Chiudi video"; setPlayLabel();
+    $("fileRow").hidden = false; $("seekRow").hidden = false; $("playRow").hidden = false; $("btnStop").textContent = "Chiudi video"; setPlayLabel();
     video.onloadedmetadata = () => {
       buildMap(); $("seek").max = String(video.duration || 1); video.currentTime = 0.001; showTime();
       setStatus(S.tracker ? "Pronto" : "Da calibrare", S.tracker ? "" : "err");
@@ -1128,7 +1131,8 @@ const Core = (() => {
   function setPlayLabel() {
     $("btnPlay").textContent = !S.analyzing ? "Analizza dall'inizio" : S.userPaused ? "Riprendi" : "Pausa";
     const t = video.currentTime || 0, d = video.duration || 0;
-    $("btnHere").hidden = S.mode !== "file" || S.analyzing || !(t > 0.05 && t < d - 0.05);
+    // always there with a video open (greyed out while analysing), so nothing jumps around while you scrub
+    $("btnHere").disabled = S.mode !== "file" || S.analyzing || !(t > 0.05 && t < d - 0.05);
   }
   const fmtTime = s => { const m = Math.floor(s / 60), r = s - 60 * m; return m + ":" + r.toFixed(2).padStart(5, "0").replace(".", ","); };
   function showTime() {
@@ -1170,6 +1174,7 @@ const Core = (() => {
   // one frame forward: the detector compares it with the two before, so after two steps the moving ball gets marked
   function stepFrame(dir) {
     if (S.mode !== "file" || !video.duration) return;
+    if (S.analyzing) msg("Analisi fermata. Scegli il punto col cursore o con ◀ ▶, poi tocca «Analizza da qui».");
     stopAnalysis(); video.pause();
     S.stepping = dir > 0; S.dupN = 0;
     if (dir < 0) { resetDetection(); S.lastSig = null; S.lastBlobs = []; S.lastRej = null; }
@@ -1710,6 +1715,7 @@ const Core = (() => {
   $("btnBack").onclick = () => stepFrame(-1);
   $("seek").oninput = e => {
     if (S.mode !== "file") return;
+    if (S.analyzing) msg("Analisi fermata. Scegli il punto col cursore o con ◀ ▶, poi tocca «Analizza da qui».");
     stopAnalysis(); S.stepping = false; resetDetection(); S.lastSig = null; S.lastBlobs = []; S.lastRej = null;
     video.currentTime = Number(e.target.value) || 0;
   };
