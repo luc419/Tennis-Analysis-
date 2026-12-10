@@ -174,17 +174,18 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
       <input type="range" id="seek" min="0" max="1" step="0.001" value="0" aria-label="Posizione nel video" style="flex: 1; min-width: 120px">
       <button id="btnFwd" aria-label="Fotogramma successivo">▶</button>
       <span class="muted" id="seekTime">0:00,00</span>
+      <span class="muted" id="fileInfo"></span>
     </div>
     <div class="row" id="camRow" hidden>
       <label class="inline" for="camSel">Obiettivo</label>
       <select id="camSel"></select>
     </div>
     <div class="row" id="fileRow" hidden>
-      <label class="inline" for="rateSel">Velocità di analisi</label>
+      <label class="inline" for="rateSel">Velocità durante l'analisi</label>
       <select id="rateSel">
-        <option value="1">Normale</option>
-        <option value="0.5" selected>Metà (più preciso)</option>
-        <option value="0.25">Un quarto (video 120–240 fps)</option>
+        <option value="1">Normale (rischia di saltare fotogrammi)</option>
+        <option value="0.5" selected>Rallentata a metà</option>
+        <option value="0.25">Rallentata a un quarto (la più sicura)</option>
       </select>
       <label class="inline" for="slowSel">Il video è un ralenti?</label>
       <select id="slowSel">
@@ -297,7 +298,8 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
     <details>
       <summary>Analizzare un video registrato</summary>
       <ol>
-        <li>Registra con la fotocamera a 60 fps e obiettivo 1x, dalla stessa posizione della ripresa dal vivo. Passa il video al telefono che lo analizza con AirDrop, iCloud o «Salva su File»: WhatsApp e Telegram lo riducono a 30 fps e ne abbassano la qualità.</li>
+        <li>Registra con la fotocamera a 60 fps e obiettivo 1x, dalla stessa posizione della ripresa dal vivo. Passa il video al telefono che lo analizza con AirDrop, iCloud o «Salva su File»: WhatsApp e Telegram lo riducono a 30 fps e ne abbassano la qualità. In Impostazioni › Fotocamera › Registra video disattiva «FPS automatici», che con poca luce scende a 30 da solo.</li>
+        <li>Durante l'analisi il video scorre rallentato apposta: così il telefono fa in tempo a esaminare ogni fotogramma. Accanto al cursore compaiono gli fps scritti nel file; a fine analisi l'app li confronta con quelli esaminati e, se ne ha saltati, rallenta da sola per la volta dopo. Il Risparmio energetico dell'iPhone può dimezzare i fotogrammi: tienilo spento.</li>
         <li>Il video si apre fermo. Con il cursore porta l'immagine dove si vedono bene le righe e calibra il campo su questo video (la calibrazione del dal vivo vale solo se il telefono era nello stesso punto).</li>
         <li>Tocca «Analizza dall'inizio»: il programma passa tutti i fotogrammi in ordine e alla fine dice quanti fotogrammi al secondo ha davvero il video.</li>
         <li>Se un servizio non viene visto, porta il cursore poco prima del colpo e avanza con ▶ un fotogramma alla volta. Cerchio bianco: oggetto in movimento che può essere la pallina. Croce rossa: scartato perché troppo grande. Croce viola: scartato dal filtro colore. Se sulla pallina in volo non compare niente, alza la sensibilità.</li>
@@ -805,7 +807,44 @@ const Core = (() => {
     return { kmh: tot("kmh"), atNet: tot("atNet"), parts };
   }
 
-  return { NET, SERVICE, K_DRAG, PATH_FACTOR, LENSES, gravityInCamera, tiltAngles, levelCorrector, horizonLine, speedOf, uncertainty, fitMapping, depthCorrectedMap, geometry, detectBlobs, evaluate, ServeTracker, makeDemo };
+  // Frame rate written inside an MP4/MOV file (iPhone videos): the video track's time scale and the duration of
+  // every frame (the "stts" table). read(offset, length) returns a Promise of the bytes. Returns
+  // { fps: the usual rate, avgFps: frames ÷ duration, frames, seconds }, or null if the file doesn't say (e.g. WebM).
+  async function videoTiming(read, size) {
+    const u32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+    const typ = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+    // top level: skip over the (huge) media data, find the index ("moov")
+    let off = 0, moov = null;
+    for (let guard = 0; off + 8 <= size && guard < 1000; guard++) {
+      const h = await read(off, 16); if (h.length < 8) break;
+      let len = u32(h, 0), hdr = 8; const t = typ(h, 4);
+      if (len === 1) { len = u32(h, 8) * 4294967296 + u32(h, 12); hdr = 16; } else if (len === 0) len = size - off;
+      if (len < hdr) break;
+      if (t === "moov") { if (len > 64e6) return null; moov = await read(off, len); break; }
+      off += len;
+    }
+    if (!moov) return null;
+    const kids = (s, e) => { const out = []; let o = s; while (o + 8 <= e) { let l = u32(moov, o), h = 8; if (l === 1) { l = u32(moov, o + 8) * 4294967296 + u32(moov, o + 12); h = 16; } else if (l === 0) l = e - o; if (l < h || o + l > e) break; out.push({ t: typ(moov, o + 4), s: o + h, e: o + l }); o += l; } return out; };
+    const find = (s, e, t) => kids(s, e).find(k => k.t === t);
+    for (const trak of kids(8, moov.length).filter(k => k.t === "trak")) {
+      const mdia = find(trak.s, trak.e, "mdia"); if (!mdia) continue;
+      const hdlr = find(mdia.s, mdia.e, "hdlr"); if (!hdlr || typ(moov, hdlr.s + 8) !== "vide") continue;
+      const mdhd = find(mdia.s, mdia.e, "mdhd"); if (!mdhd) continue;
+      const scale = moov[mdhd.s] === 1 ? u32(moov, mdhd.s + 20) : u32(moov, mdhd.s + 12);
+      const minf = find(mdia.s, mdia.e, "minf"), stbl = minf && find(minf.s, minf.e, "stbl"), stts = stbl && find(stbl.s, stbl.e, "stts");
+      if (!stts || !scale) continue;
+      const n = u32(moov, stts.s + 4); let frames = 0, ticks = 0; const byDelta = new Map();
+      for (let i = 0, o = stts.s + 8; i < n && o + 8 <= stts.e; i++, o += 8) {
+        const c = u32(moov, o), d = u32(moov, o + 4); frames += c; ticks += c * d; if (d) byDelta.set(d, (byDelta.get(d) || 0) + c);
+      }
+      if (!frames || !ticks) return null;                 // fragmented file: no table here
+      let best = 0, bestN = -1; for (const [d, c] of byDelta) if (c > bestN) { best = d; bestN = c; }
+      return { fps: scale / best, avgFps: frames * scale / ticks, frames, seconds: ticks / scale };
+    }
+    return null;
+  }
+
+  return { NET, SERVICE, K_DRAG, PATH_FACTOR, LENSES, gravityInCamera, tiltAngles, levelCorrector, horizonLine, speedOf, uncertainty, fitMapping, depthCorrectedMap, geometry, detectBlobs, evaluate, ServeTracker, makeDemo, videoTiming };
 })();
 /*CORE-END*/
 
@@ -1017,6 +1056,14 @@ const Core = (() => {
       flush(() => { setStatus("Video finito"); if (was) msg(fileReport()); });
     };
     video.onseeked = onSeeked; video.ontimeupdate = showTime;
+    // the frame rate the file really has, read from its own index (iPhone MOV/MP4); the browser doesn't tell it
+    S.fileInfo = null; $("fileInfo").textContent = "";
+    Core.videoTiming((o, l) => file.slice(o, o + l).arrayBuffer().then(b => new Uint8Array(b)), file.size).then(info => {
+      if (S.mode !== "file" || !info) return;
+      S.fileInfo = info;
+      const vfr = info.avgFps < 0.9 * info.fps;
+      $("fileInfo").textContent = "· file a " + Math.round(info.fps) + " fps" + (vfr ? " (in parte " + Math.round(info.avgFps) + " di media)" : "");
+    }).catch(() => {});
     msg(S.calib
       ? "Video caricato. C'è già una calibrazione salvata: se il video è stato girato da un'altra posizione, porta il cursore su un fotogramma in cui si vedono bene le righe e ricalibra. Poi tocca «Analizza dall'inizio»."
       : "Video caricato. Porta il cursore su un fotogramma in cui si vedono bene le righe, calibra il campo, poi tocca «Analizza dall'inizio».");
@@ -1033,8 +1080,20 @@ const Core = (() => {
   function fileReport() {
     const f = S.fileStat, span = f && f.n > 1 ? f.t1 - f.t0 : 0, fps = span > 0 ? (f.n - 1) / span : 0;
     if (!fps) return "Analisi finita.";
-    let m = `Analisi finita: ${Math.round(fps)} fotogrammi analizzati per secondo di video.`;
-    if (fps < 45) m += " Per i servizi veloci ne servono 60: controlla che la fotocamera fosse su 60 fps e che il video non sia passato da WhatsApp o Telegram, che lo riducono a 30. Passalo con AirDrop, iCloud o «Salva su File».";
+    const info = S.fileInfo, inFile = info ? (S.slow > 1 ? info.avgFps * S.slow : info.avgFps) : 0;
+    let m = `Analisi finita: ${Math.round(fps)} fotogrammi analizzati per secondo di video` + (inFile ? `, il file ne contiene ${Math.round(inFile)}.` : ".");
+    if (inFile && fps < 0.85 * inFile) {
+      // the file has them, the phone skipped them while playing: slow the playback down for the next run
+      const sel = $("rateSel"), rate = Number(sel.value) || 1, next = rate > 0.5 ? "0.5" : rate > 0.25 ? "0.25" : null;
+      if (next) { sel.value = next; m += ` Durante la riproduzione il telefono ne ha saltati circa ${Math.round(100 * (1 - fps / inFile))}%. Ho rallentato l'analisi: tocca di nuovo «Analizza dall'inizio».`; }
+      else m += " Il telefono ne salta anche alla velocità più bassa: chiudi le altre app e riprova.";
+    } else if (info && info.fps < 45) {
+      m += " Il file stesso è a 30 fps: la fotocamera non era su 60, oppure il video è passato da WhatsApp o Telegram, che lo riducono. Passalo con AirDrop, iCloud o «Salva su File».";
+    } else if (info && info.avgFps < 0.85 * info.fps) {
+      m += ` Il file è a ${Math.round(info.fps)} fps solo in parte: con poca luce l'iPhone scende a 30 da solo. Disattiva «FPS automatici» in Impostazioni › Fotocamera › Registra video.`;
+    } else if (!info && fps < 45) {
+      m += " Per i servizi veloci ne servono 60: controlla che la fotocamera fosse su 60 fps e che il video non sia passato da WhatsApp o Telegram, che lo riducono a 30.";
+    }
     return m;
   }
   function stopAnalysis() {
