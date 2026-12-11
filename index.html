@@ -86,6 +86,8 @@ h2 { font-family: var(--display); font-weight: 600; font-size: 20px; margin: 0; 
 .stage { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 16 / 9; max-width: 100%; }
 .stage video, .stage canvas.view { display: block; width: 100%; height: 100%; object-fit: contain; }
 .stage canvas.overlay { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: manipulation; }
+/* while calibrating, the picture belongs to the finger: no page zoom or scroll can start on it */
+.stage.calibrating canvas.overlay { touch-action: none; cursor: crosshair; }
 .stage .hint { position: absolute; left: 10px; right: 10px; top: 10px; padding: 8px 12px; border-radius: 8px; background: rgba(10, 16, 24, .78); color: #fff; font-size: 14px; font-weight: 500; pointer-events: none; }
 .stage .level { position: absolute; left: 10px; bottom: 10px; padding: 6px 10px; border-radius: 8px; background: rgba(10, 16, 24, .78); color: #fff; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; display: flex; gap: 8px; align-items: center; }
 .stage .level i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
@@ -166,6 +168,16 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
     <div class="level" id="level" hidden></div>
   </section>
 
+  <section class="panel" id="calBar" hidden aria-live="polite">
+    <p class="msg" id="calTxt"></p>
+    <div class="row">
+      <button class="primary" id="calOk" disabled>Conferma punto</button>
+      <button id="calSkip" hidden>Salta: la rete non si vede</button>
+      <button id="calUndo" hidden>Punto precedente</button>
+      <button id="calCancel">Annulla</button>
+    </div>
+  </section>
+
   <section class="panel">
     <div class="row">
       <button class="primary" id="btnCam">Fotocamera</button>
@@ -213,7 +225,6 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
     </div>
     <div class="row">
       <button class="primary" id="btnCal">Calibra il campo</button>
-      <button id="btnSkip" hidden>Salta questo punto</button>
       <label class="inline" for="thr">Sensibilità
         <input type="range" id="thr" min="20" max="120" step="5" value="95">
       </label>
@@ -231,8 +242,9 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
       <label for="offset">Distanza dal segno centrale quando servi<select id="offset"></select></label>
       <label for="singlesDist">Distanza telefono – riga laterale del singolo<select id="singlesDist"></select></label>
     </div>
+    <p class="msg" id="frameInfo" hidden></p>
     <p class="msg" id="geoInfo"></p>
-    <p class="msg">Con il telefono fermo, tocca sul video i punti lungo il centro del campo: il segno centrale della linea di fondo e la T del servizio, più la rete al centro solo se è nell'inquadratura (altrimenti salta). Il programma usa queste misure ufficiali (0 m, 5,49 m, 11,89 m) per convertire i pixel in metri, e con l'obiettivo scelto stima da solo quanto è lontano il telefono.</p>
+    <p class="msg">Con il telefono fermo, segna sul video i punti lungo il centro del campo: il segno centrale della linea di fondo e la T del servizio, più la rete al centro solo se è nell'inquadratura (altrimenti salta). Tieni il dito sull'immagine: compare una lente che ingrandisce il punto sotto il mirino. Trascina finché il mirino è sul punto, lascia e tocca «Conferma punto». Per ritoccarlo, trascina vicino al punto giallo: si muove piano, per la precisione. Dal vivo l'immagine resta ferma finché calibri. Il programma usa queste misure ufficiali (0 m, 5,49 m, 11,89 m) per convertire i pixel in metri, e con l'obiettivo scelto stima da solo quanto è lontano il telefono.</p>
   </section>
 
   <section class="panel">
@@ -302,6 +314,7 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
         <li>Imposta obiettivo e altezze, calibra, poi servi. La velocità compare appena la pallina passa la rete. Lato e direzione del servizio li stima il programma («Auto»); puoi correggerli dopo ogni servizio.</li>
         <li>Se le due stime della distanza non coincidono, il telefono è probabilmente inclinato o l'obiettivo impostato è sbagliato.</li>
         <li>In basso a sinistra sul video c'è la livella: punta a 0°, pallino verde sotto 1°. La linea azzurra tratteggiata è l'orizzonte vero misurato dal sensore: con il telefono dritto è orizzontale e parallela al bordo superiore della rete.</li>
+        <li>Dove metterlo: di lato, dritto verso il campo (mai girato verso il fondo), fermo su un appoggio, a 1–1,5 m da terra. Lungo il campo spostalo verso la rete finché dietro la linea di fondo resta solo mezzo metro – un metro di campo: così l'inquadratura arriva almeno a 8,5 m e a 60 fps la palla si vede in abbastanza posizioni. Dopo la calibrazione il programma controlla l'inquadratura e ti dice di quanto spostarlo.</li>
         <li>Calibra quando il telefono è già fermo nella posizione definitiva: l'inclinazione di quel momento viene usata per correggere i calcoli. Se il telefono si sposta, compare "Telefono mosso: ricalibra".</li>
       </ol>
     </details>
@@ -519,6 +532,22 @@ const Core = (() => {
       if (best) blobs.push({ u: best.cx / W, v: best.cy / H, area: best.area, weak: true });
     }
     return { blobs, noisy: false, total: all, rej };
+  }
+
+  // Half-size copy of an RGBA frame (2×2 average): the clip frames, made from pixels already read instead of a second copy
+  function halfRGBA(px, W, H) {
+    const w = W >> 1, h = H >> 1, out = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      const r0 = 2 * y * W * 4, r1 = r0 + W * 4;
+      for (let x = 0, o = y * w * 4, i = 0; x < w; x++, o += 4) {
+        i = 8 * x;
+        out[o] = (px[r0 + i] + px[r0 + i + 4] + px[r1 + i] + px[r1 + i + 4]) >> 2;
+        out[o + 1] = (px[r0 + i + 1] + px[r0 + i + 5] + px[r1 + i + 1] + px[r1 + i + 5]) >> 2;
+        out[o + 2] = (px[r0 + i + 2] + px[r0 + i + 6] + px[r1 + i + 2] + px[r1 + i + 6]) >> 2;
+        out[o + 3] = 255;
+      }
+    }
+    return out;
   }
 
   function linreg(T, X) {
@@ -797,28 +826,38 @@ const Core = (() => {
   // Which half the serve came from and where it was aimed, read from the ball's own flight.
   // Each choice bends the picture-to-court mapping differently (a ball drifting toward the phone grows faster on screen).
   // Only the right one turns the track into what air drag allows: one straight line in drag-corrected distance.
-  // fixed: { side, targetY } the player has set by hand (left out = chosen here). Returns the choices ranked, best first,
-  // and the ones the track cannot tell apart from the best (their spread goes into the ± of the result).
+  // The bounce point is tried every 20 cm across the box, on both sides of the centre line (40 choices): in simulation at
+  // 60 fps this halves the error of picking among three fixed directions (2.4% against 3.9%).
+  // fixed: { side, targetY } set by hand; targetY then limits the search to that zone (T, body, wide).
+  // The spread is the likelihood-weighted spread of speeds among choices the track fits about as well: it goes into the ±.
   const DIRS = [[1, 0.5], [1, 2.06], [1, 3.6], [-1, 0.5], [-1, 2.06], [-1, 3.6]];
+  const TY_GRID = Array.from({ length: 20 }, (_, i) => +(0.2 + 0.2 * i).toFixed(1));
+  const zoneOf = ty => (ty < 1.2 ? 0.5 : ty < 2.8 ? 2.06 : 3.6);
   function directionFit(pts, calib, st, fixed) {
     const fx = fixed || {}, out = [];
-    for (const [side, targetY] of DIRS) {
+    if (!pts || pts.length < 3) return null;
+    for (const side of [1, -1]) {
       if (fx.side != null && fx.side !== side) continue;
-      if (fx.targetY != null && fx.targetY !== targetY) continue;
-      const g = geometry(calib, Object.assign({}, st, { side, targetY })), kx = K_DRAG * g.pathFactor, t0 = pts[0].t;
-      const fit = linreg(pts.map(p => p.t - t0), pts.map(p => (Math.exp(kx * g.map(p.u)) - 1) / kx));
-      if (!fit) continue;
-      const kmh = fit.slope * 3.6 * g.pathFactor;
-      out.push({ side, targetY, rms: fit.rms, kmh, atNet: kmh * Math.exp(-kx * NET), seKmh: fit.se * 3.6 * g.pathFactor });
+      for (const ty of TY_GRID) {
+        if (fx.targetY != null && zoneOf(ty) !== fx.targetY) continue;
+        const g = geometry(calib, Object.assign({}, st, { side, targetY: ty })), kx = K_DRAG * g.pathFactor, t0 = pts[0].t;
+        const fit = linreg(pts.map(p => p.t - t0), pts.map(p => (Math.exp(kx * g.map(p.u)) - 1) / kx));
+        if (!fit) continue;
+        const kmh = fit.slope * 3.6 * g.pathFactor;
+        out.push({ side, targetY: zoneOf(ty), ty, rms: fit.rms, kmh, atNet: kmh * Math.exp(-kx * NET), seKmh: fit.se * 3.6 * g.pathFactor });
+      }
     }
     if (!out.length) return null;
     out.sort((a, b) => a.rms - b.rms);
-    const best = out[0], lim = 1.5 * best.rms + 0.015;   // within the jitter of a ball found to ~1 px: can't be told apart
-    const close = out.filter(c => c.rms <= lim);
-    const spread = (Math.max(...close.map(c => c.kmh)) - Math.min(...close.map(c => c.kmh))) / 2;
-    const sure = close.length === 1 || spread < 3;
-    return { best, ranked: out, close, spread, sure,
-      sideSure: sure || new Set(close.map(c => c.side)).size === 1, dirSure: sure || new Set(close.map(c => c.targetY)).size === 1 };
+    // weight of each choice: how much worse it fits than the best, with the noise level unknown (∝ RSS^(−(n−2)/2))
+    const best = out[0], n = pts.length, r0 = Math.max(best.rms, 1e-6);
+    const w = out.map(c => Math.pow(Math.max(c.rms, 1e-6) / r0, -(n - 2))), W = w.reduce((a, b) => a + b, 0);
+    const mean = out.reduce((a, c, i) => a + w[i] * c.kmh, 0) / W;
+    const spread = Math.sqrt(out.reduce((a, c, i) => a + w[i] * (c.kmh - mean) ** 2, 0) / W);
+    const share = f => out.reduce((a, c, i) => a + (f(c) ? w[i] : 0), 0) / W;
+    const sideP = share(c => c.side === best.side), zoneP = share(c => c.targetY === best.targetY);
+    const sure = spread < 3;
+    return { best, ranked: out, spread, sure, sideP, zoneP, sideSure: sure || sideP > 0.8, dirSure: sure || zoneP > 0.7 };
   }
 
   // How high the ball was struck, read from its own track: a serve is hit above the head (about 2.5 m), a shot after the
@@ -843,6 +882,36 @@ const Core = (() => {
     return { h, slope: fit.slope, first: Hm[0], serve: h >= MIN_SERVE_H && fit.slope < MAX_SERVE_SLOPE };
   }
 
+  // What the picture covers along the court, read from the calibration taps alone, and what to change.
+  // Simulated at 60 fps (1x lens, phone 6-8 m from the centre line): the error stays near 2.5% wherever the phone is,
+  // but serves get lost when the picture ends before ~8.5 m (too few positions) or the baseline mark sits within
+  // ~0.5 m of the edge (a slightly turned phone cuts it off). opt: { aspect, f (lens), fps, kmh }
+  const FRAME_BACK = 0.5, FRAME_REACH = 8.5, FRAME_AIM = 0.8;
+  function framing(calib, opt) {
+    const o = opt || {}, g = (calib || []).filter(p => p.u != null && p.x != null);
+    if (g.length < 2) return null;
+    const base = fitMapping(g), xa = base(0), xb = base(1);
+    if (!isFinite(xa) || !isFinite(xb)) return null;
+    const back = -Math.min(xa, xb), reach = Math.max(xa, xb), width = reach + back, baseRight = xa > xb;
+    // the centre line lies flat on the ground: in the picture of a level phone facing the court square-on it is horizontal
+    const gr = g.filter(p => p.v != null && p.x < NET - 1).sort((a, b) => a.x - b.x);
+    const tilt = gr.length >= 2 && o.aspect > 0 && Math.abs(gr[1].u - gr[0].u) > 0.05
+      ? Math.abs(Math.atan2((gr[1].v - gr[0].v) * o.aspect, Math.abs(gr[1].u - gr[0].u))) * 180 / Math.PI : null;
+    const fps = o.fps > 10 ? o.fps : 60, v = (o.kmh || 180) / 3.6;
+    const npos = Math.max(0, Math.floor((Math.min(reach, NET) - 1.0) / (v / fps)) + 1);   // the ball is first seen ~1 m in
+    let shift = 0, away = 0;
+    const short = reach < FRAME_REACH - 0.05, tight = back < FRAME_BACK - 0.05;   // 5 cm: below what the taps can tell
+    if (short || tight) {
+      // too narrow to fit both: step back from the court (the view widens evenly on both sides), then slide along it
+      if (width < FRAME_REACH + FRAME_BACK) away = (FRAME_REACH + FRAME_AIM - width) * (o.f || 26 / 34.6);
+      const w2 = width + away / (o.f || 26 / 34.6), back2 = back + (w2 - width) / 2;
+      shift = back2 - Math.min(FRAME_AIM, w2 - FRAME_REACH);       // > 0: toward the net; < 0: toward the baseline
+      if (Math.abs(shift) < 0.15) shift = 0;
+    }
+    const level = reach < FRAME_REACH - 1 || back < 0.2 || npos < 6 ? "bad" : short || tight || npos < 8 || (tilt != null && tilt > 2) ? "warn" : "ok";
+    return { back, reach, width, baseRight, tilt, npos, fps, kmh: o.kmh || 180, shift, away, level };
+  }
+
   // Half-widths of what each setting can really be: the zone you aim at, where you stand, distance, contact height, air drag.
   const ZONE = { 0.5: 0.4, 2.06: 0.6, 3.6: 0.5 };
   function uncertainty(res, calib, st, demoMap) {
@@ -855,7 +924,9 @@ const Core = (() => {
     parts.push(["aria", swing(speedOf(res.pts, map0, pf0, K_DRAG * 0.9), speedOf(res.pts, map0, pf0, K_DRAG * 1.1))]);
     parts.push(["modello", { kmh: 0.01 * base.kmh, atNet: 0.01 * base.atNet }]);
     if (st) {
-      const t = st.targetY || 2.06, dz = ZONE[t] || 0.6, g0 = geometry(calib, st);
+      // a bounce point fitted on the 20 cm grid: its spread is added by the caller; ±0.4 m here covers what the fit can't
+      // see (where the server stood, the grid step). In simulation the true speed then falls inside the ± 4 times in 5.
+      const t = st.targetY || 2.06, dz = st.tyFitted ? 0.4 : ZONE[t] || 0.6, g0 = geometry(calib, st);
       parts.push(["direzione", swing(vary({ targetY: t - dz }), vary({ targetY: t + dz }))]);
       parts.push(["posizione", swing(vary({ offset: Math.max(0, (st.offset || 0) - 0.25) }), vary({ offset: (st.offset || 0) + 0.25 }))]);
       const dd = st.dist > 0 ? 0.3 : 0.08 * g0.dist;
@@ -903,7 +974,7 @@ const Core = (() => {
     return null;
   }
 
-  return { NET, SERVICE, K_DRAG, PATH_FACTOR, LENSES, DIRS, directionFit, contactHeight, MIN_SERVE_H, gravityInCamera, tiltAngles, levelCorrector, horizonLine, speedOf, uncertainty, fitMapping, depthCorrectedMap, geometry, detectBlobs, evaluate, ServeTracker, makeDemo, videoTiming };
+  return { NET, SERVICE, K_DRAG, PATH_FACTOR, LENSES, DIRS, directionFit, contactHeight, MIN_SERVE_H, framing, halfRGBA, gravityInCamera, tiltAngles, levelCorrector, horizonLine, speedOf, uncertainty, fitMapping, depthCorrectedMap, geometry, detectBlobs, evaluate, ServeTracker, makeDemo, videoTiming };
 })();
 /*CORE-END*/
 
@@ -1013,7 +1084,32 @@ const Core = (() => {
       }
     }
     S.tracker = S.map ? new Core.ServeTracker(S.map, S.geo ? { pathFactor: S.geo.pathFactor } : null) : null;
-    renderSteps(); renderGeo();
+    renderSteps(); renderGeo(); renderFrame();
+  }
+  // ---- framing check: is the phone where it can see enough of the serve?
+  function effFps() {
+    if (S.mode === "live") return S.fps > 20 ? S.fps : 60;
+    if (S.mode === "file" && S.fileInfo) return S.fileInfo.avgFps * (S.slow || 1);
+    return 60;
+  }
+  function frameText(fr) {
+    const m = v => v.toFixed(1).replace(".", ",") + " m";
+    let t = `Inquadratura: da ${m(Math.max(0, fr.back))} dietro il fondo fino a ${m(fr.reach)}. A ${fr.kmh} km/h e ${Math.round(fr.fps)} fps vedo la palla in circa ${fr.npos} posizioni`;
+    t += fr.npos >= 8 ? "." : fr.npos >= 6 ? " (al limite: ne servono almeno 5 nitide)." : ": troppo poche, molti servizi non verranno misurati.";
+    const tips = [];
+    if (fr.away > 0.05) tips.push(`allontana il telefono dal campo di almeno ${m(Math.max(0.5, Math.ceil(fr.away * 2) / 2))}`);
+    if (fr.shift > 0) tips.push(`spostalo di circa ${m(Math.ceil(fr.shift * 2) / 2)} lungo il campo verso la rete`);
+    if (fr.shift < 0) tips.push(`spostalo di circa ${m(Math.ceil(-fr.shift * 2) / 2)} lungo il campo verso il fondo, così il segno centrale non esce dall'immagine`);
+    if (fr.tilt != null && fr.tilt > 2) tips.push(`raddrizzalo: la linea centrale nell'immagine pende di circa ${Math.round(fr.tilt)}° (telefono inclinato o girato rispetto al campo)`);
+    if (tips.length) t += " Per misurare meglio: " + tips.join("; ") + ", poi ricalibra.";
+    else if (fr.level === "ok") t += " Posizione buona.";
+    return t;
+  }
+  function renderFrame() {
+    const el = $("frameInfo"), gi = S.geoIn;
+    S.frame = gi && (S.mode === "live" || S.mode === "file") ? Core.framing(gi.calib, { aspect: gi.st.aspect, f: (Core.LENSES[S.set.lens] || Core.LENSES.wide).f, fps: effFps() }) : null;
+    if (!S.frame) { el.hidden = true; return; }
+    el.hidden = false; el.className = "msg" + (S.frame.level === "bad" ? " err" : ""); el.textContent = frameText(S.frame);
   }
   function renderGeo() {
     const el = $("geoInfo"), g = S.geo, f1 = v => v.toFixed(1).replace(".", ",");
@@ -1119,7 +1215,7 @@ const Core = (() => {
     S.fileInfo = null; $("fileInfo").textContent = "";
     Core.videoTiming((o, l) => file.slice(o, o + l).arrayBuffer().then(b => new Uint8Array(b)), file.size).then(info => {
       if (S.mode !== "file" || !info) return;
-      S.fileInfo = info;
+      S.fileInfo = info; renderFrame();
       const vfr = info.avgFps < 0.9 * info.fps;
       $("fileInfo").textContent = "· file a " + Math.round(info.fps) + " fps" + (vfr ? " (in parte " + Math.round(info.avgFps) + " di media)" : "");
     }).catch(() => {});
@@ -1196,7 +1292,7 @@ const Core = (() => {
   }
   function startAnalysis(from) {
     if (!S.tracker) { msg("Prima calibra il campo su un fotogramma di questo video, poi tocca «Analizza dall'inizio».", true); return; }
-    buildMap(); resetDetection(); S.lastT = -1; S.lastSig = null; S.lastRej = null; S.lastBlobs = []; S.lastRes = null;
+    buildMap(); resetDetection(); S.lastT = -1; S.capT = -1; S.lastSig = null; S.lastRej = null; S.lastBlobs = []; S.lastRes = null;
     S.fileStat = { n: 0, t0: 0, t1: 0, noisy: 0, seen: 0 };
     S.analyzing = true; S.userPaused = false; S.held = false; setPlayLabel();
     video.currentTime = from || 0; video.playbackRate = Number($("rateSel").value) || 1; video.play().catch(() => {});
@@ -1244,59 +1340,89 @@ const Core = (() => {
     else if (meta && meta.captureTime) t = meta.captureTime / 1000;
     else if (meta && meta.mediaTime > 0) t = meta.mediaTime;
     else t = now / 1000;
-    if (t === S.lastT) return;
+    if (t === S.lastT || t === S.capT) return;
+    S.capT = t;
     // 640 px wide: at 3 m from the singles line the ball is only 4–5 px across, so every pixel of resolution helps
     const W = PROC_W, H = Math.round(PROC_W * video.videoHeight / video.videoWidth);
     if (proc.width !== W || proc.height !== H) { proc.width = W; proc.height = H; resetDetection(); }
+    // Copying a video frame into readable pixels is the slow part (on a laptop 20 ms, more than a 60 fps frame lasts).
+    // A shrunken bitmap costs under 1 ms here; the background thread reads its pixels while this one waits for the next frame.
+    if (det.worker && det.offscreen && cap.bitmap) {
+      if (det.busy > 2 && S.mode !== "file") return;         // live camera falling behind: skip rather than pile up
+      let p = null;
+      try { p = createImageBitmap(video, { resizeWidth: W, resizeHeight: H, resizeQuality: "low" }); } catch (e) { cap.bitmap = false; }
+      if (p) {
+        const g = det.gen; det.busy++;                       // count it now, so a recorded video waits for it
+        p.then(bm => { det.busy--; if (g !== det.gen) { bm.close(); return; } processFrame(t, null, W, H, false, bm); })
+          .catch(() => { det.busy--; cap.bitmap = false; });
+        return;
+      }
+    }
     pctx.drawImage(video, 0, 0, W, H);
     processFrame(t, pctx.getImageData(0, 0, W, H).data, W, H);
-    clipFrame(t);
   }
+  const cap = { bitmap: typeof createImageBitmap === "function" };
   // ---- ball detection in a background thread, so the camera loop keeps its frame rate; main thread as a fallback
   const det = { worker: null, busy: 0, gen: 0 };
   try {
     const src = "const detectBlobs = " + Core.detectBlobs.toString() + ";\n" +
-      "let ring = [], bufs = null, gen = -1;\n" +
+      "const halfRGBA = " + Core.halfRGBA.toString() + ";\n" +
+      "let ring = [], bufs = null, gen = -1, oc = null, og = null, ok2d = false;\n" +
+      "try { ok2d = !!new OffscreenCanvas(2, 2).getContext('2d'); } catch (e) { ok2d = false; }\n" +
+      "postMessage({ hello: true, offscreen: ok2d });\n" +
       "onmessage = e => {\n" +
       "  const m = e.data; if (m.gen !== gen) { ring = []; gen = m.gen; }\n" +
-      "  ring.push(new Uint8ClampedArray(m.buf)); if (ring.length > 3) ring.shift();\n" +
+      "  let px;\n" +
+      "  if (m.bm) {\n" +
+      "    if (!oc || oc.width !== m.W || oc.height !== m.H) { oc = new OffscreenCanvas(m.W, m.H); og = oc.getContext('2d', { willReadFrequently: true }); }\n" +
+      "    og.drawImage(m.bm, 0, 0, m.W, m.H); m.bm.close(); px = og.getImageData(0, 0, m.W, m.H).data;\n" +
+      "  } else px = new Uint8ClampedArray(m.buf);\n" +
+      "  const clip = m.clip ? halfRGBA(px, m.W, m.H) : null;\n" +
+      "  ring.push(px); if (ring.length > 3) ring.shift();\n" +
       "  let out = { blobs: [], noisy: false, rej: null };\n" +
       "  if (ring.length === 3) {\n" +
       "    const n = m.W * m.H; if (!bufs || bufs.mask.length !== n) bufs = { mask: new Uint8Array(n), stack: new Int32Array(n) };\n" +
       "    out = detectBlobs(ring[2], ring[1], ring[0], m.W, m.H, Object.assign({}, m.opts, bufs));\n" +
       "  }\n" +
-      "  postMessage({ t: m.t, gen: m.gen, blobs: out.blobs, noisy: out.noisy, rej: out.rej || null, ins: m.ins, ready: ring.length === 3 });\n" +
+      "  postMessage({ t: m.t, gen: m.gen, blobs: out.blobs, noisy: out.noisy, rej: out.rej || null, ins: m.ins, ready: ring.length === 3,\n" +
+      "    clip: clip ? clip.buffer : null, cw: m.W >> 1, ch: m.H >> 1 }, clip ? [clip.buffer] : []);\n" +
       "};\n";
     det.worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
     det.worker.onmessage = e => {
-      det.busy = Math.max(0, det.busy - 1);
       const d = e.data;
+      if (d.hello) { det.offscreen = !!d.offscreen; return; }
+      det.busy = Math.max(0, det.busy - 1);
+      if (d.clip && d.gen === det.gen) clipPush(d.t, new ImageData(new Uint8ClampedArray(d.clip), d.cw, d.ch));
       if (d.gen === det.gen) handleDetections(d.t, d.blobs, d.noisy, d.ins ? { rej: d.rej, ready: d.ready } : null);
       // a recorded video waits for the detector instead of dropping frames
       if (S.held && det.busy === 0 && S.mode === "file" && S.analyzing && !S.userPaused) { S.held = false; video.play().catch(() => {}); }
     };
-    det.worker.onerror = () => { det.worker = null; det.busy = 0; };
+    det.worker.onerror = () => { det.worker = null; det.busy = 0; det.offscreen = false; };
   } catch (e) { det.worker = null; }
   function resetDetection() { det.gen++; S.ring = []; }
   function whenIdle(fn) { if (det.busy > 0) setTimeout(() => whenIdle(fn), 20); else fn(); }
 
   // ins = a single frame stepped by hand: show what the detector sees (and what it threw away), without feeding the tracker
-  function processFrame(t, data, W, H, ins) {
+  function processFrame(t, data, W, H, ins, bm) {
     if (t <= S.lastT) resetDetection();          // video looped or was rewound
     S.lastT = t; S.W = W; S.H = H;
-    if (!ins) { S.fpsN++; if (t - S.fpsT >= 1 || t < S.fpsT) { S.fps = S.fpsN / Math.max(1e-3, t - S.fpsT); S.fpsN = 0; S.fpsT = t; } }
+    if (!ins) { S.fpsN++; if (t - S.fpsT >= 1 || t < S.fpsT) { S.fps = S.fpsN / Math.max(1e-3, t - S.fpsT); S.fpsN = 0; S.fpsT = t; if (S.mode === "live") renderFrame(); } }
     const file = S.mode === "file";
     if (file && !ins && S.fileStat) { const f = S.fileStat; if (!f.n) f.t0 = t; f.n++; f.t1 = t; }
     const opts = { thr: S.thr, minArea: 2, maxArea: 260 * (W / 480) ** 2, maxBlobs: 60, color: !!S.set.colorFilter && S.mode !== "demo",
       windows: S.tracker && S.calStep < 0 && !ins ? S.tracker.windows(t, W, H) : [], debug: !!ins };
+    const clipIt = !ins && S.set.clips && (S.mode === "live" || S.mode === "file");
     if (det.worker) {
-      if (det.busy > 2 && !file) return;        // live camera falling behind: skip this frame rather than pile up
+      if (det.busy > 2 && !file) { if (bm) bm.close(); return; }   // live camera falling behind: skip this frame
       det.busy++;
-      det.worker.postMessage({ t, W, H, buf: data.buffer, opts, gen: det.gen, ins: !!ins }, [data.buffer]);
+      if (bm) det.worker.postMessage({ t, W, H, bm, opts, gen: det.gen, ins: !!ins, clip: clipIt }, [bm]);
+      else det.worker.postMessage({ t, W, H, buf: data.buffer, opts, gen: det.gen, ins: !!ins, clip: clipIt }, [data.buffer]);
       // a recorded video has time: pause it until the detector catches up, so no frame is skipped
       if (file && !ins && det.busy >= 2 && !video.paused) { S.held = true; video.pause(); }
       return;
     }
+    if (!data && bm) { pctx.drawImage(bm, 0, 0, W, H); bm.close(); data = pctx.getImageData(0, 0, W, H).data; }
+    if (clipIt) clipPush(t, new ImageData(Core.halfRGBA(data, W, H), W >> 1, H >> 1));
     S.ring.push(data); if (S.ring.length > 3) S.ring.shift();
     let blobs = [], noisy = false, rej = null;
     if (S.ring.length === 3) {
@@ -1343,7 +1469,7 @@ const Core = (() => {
     const d = Core.directionFit(r.pts, gi.calib, gi.st, fixed); if (!d) return r;
     const b = d.best, auto = !!(S.set.sideAuto || S.set.dirAuto);
     return Object.assign({}, r, { kmh: b.kmh, atNet: b.atNet, seKmh: b.seKmh, geoIn: gi,
-      dir: { side: b.side, targetY: b.targetY, spread: auto ? d.spread : 0, sure: !auto || d.sure, sideSure: !auto || d.sideSure, dirSure: !auto || d.dirSure, auto, sideAuto: !!S.set.sideAuto, dirAuto: !!S.set.dirAuto } });
+      dir: { side: b.side, targetY: b.targetY, ty: b.ty, spread: d.spread, sure: !auto || d.sure, sideSure: !auto || d.sideSure, dirSure: !auto || d.dirSure, auto, sideAuto: !!S.set.sideAuto, dirAuto: !!S.set.dirAuto } });
   }
   function onTrackerResult(res) {
     // a shot after the bounce (struck low, or rising): not a serve, so it is neither shown nor saved
@@ -1374,13 +1500,13 @@ const Core = (() => {
   const CLIP_W = 320, CLIP_LEN = 3.0, CLIP_AFTER = 0.8, CLIP_SECONDS = 3.3, CLIP_MAX = 30;
   const clip = { c: document.createElement("canvas"), ctx: null, ring: [], pending: null, busy: false, view: null };
   clip.ctx = clip.c.getContext("2d", { willReadFrequently: true });
-  function clipFrame(t) {
-    if (!S.set.clips || !video.videoWidth) return;
-    const W = CLIP_W, H = Math.round(CLIP_W * video.videoHeight / video.videoWidth);
+  // the frames come already halved from the pixels read for the ball search (320 × 180): no second copy of the video
+  function clipPush(t, img) {
+    if (!S.set.clips) return;
+    const W = img.width, H = img.height;
     if (clip.c.width !== W || clip.c.height !== H) { clip.c.width = W; clip.c.height = H; clip.ring = []; }
     if (clip.ring.length && t <= clip.ring[clip.ring.length - 1].t) clip.ring = [];
-    clip.ctx.drawImage(video, 0, 0, W, H);
-    clip.ring.push({ t, img: clip.ctx.getImageData(0, 0, W, H) });
+    clip.ring.push({ t, img });
     while (clip.ring.length && t - clip.ring[0].t > CLIP_SECONDS) clip.ring.shift();
     if (clip.pending && t >= clip.pending.until) { const p = clip.pending; clip.pending = null; saveClip(p.info, clip.ring.slice()); }
   }
@@ -1538,7 +1664,7 @@ const Core = (() => {
   function showResult(r, update) {
     S.lastRes = r; S.lastDir = r.dir || null;
     let u = null;
-    const gi = r.geoIn || S.geoIn, st = gi && r.dir ? Object.assign({}, gi.st, { side: r.dir.side, targetY: r.dir.targetY }) : gi && gi.st;
+    const gi = r.geoIn || S.geoIn, st = gi && r.dir ? Object.assign({}, gi.st, { side: r.dir.side, targetY: r.dir.ty != null ? r.dir.ty : r.dir.targetY, tyFitted: r.dir.ty != null }) : gi && gi.st;
     try { u = gi ? Core.uncertainty(r, gi.calib, st) : Core.uncertainty(r, null, null, S.map); } catch (e) { u = null; }
     // choices the track can't tell apart widen the margin
     if (u && r.dir && r.dir.spread) { u = Object.assign({}, u, { kmh: Math.hypot(u.kmh, r.dir.spread), atNet: Math.hypot(u.atNet, r.dir.spread * r.atNet / r.kmh) }); }
@@ -1587,6 +1713,7 @@ const Core = (() => {
     const box = contentBox(); if (!box) return;
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const X = u => box.x + u * box.w, Y = v => box.y + v * box.h;
+    if (S.calStep >= 0 && S.calSnap) octx.drawImage(S.calSnap, box.x, box.y, box.w, box.h);
     const pts = S.calStep >= 0 ? S.calPts : (S.calib || []);
     octx.font = "600 12px Inter, system-ui, sans-serif";
     pts.forEach(p => {
@@ -1598,6 +1725,15 @@ const Core = (() => {
       octx.fillStyle = "#fff"; octx.textAlign = "center"; octx.fillText(label, X(p.u), box.y + box.h - 11);
       if (p.v != null) { octx.fillStyle = "#d4ef4a"; octx.beginPath(); octx.arc(X(p.u), Y(p.v), 5, 0, Math.PI * 2); octx.fill(); }
     });
+    if (S.calStep >= 0) { drawCalCursor(X, Y, box); return; }
+    // how far toward the net the picture reaches, on the edge where the ball leaves it
+    if (S.frame && S.calib) {
+      const fr = S.frame, label = "fino a " + fr.reach.toFixed(1).replace(".", ",") + " m";
+      const w = octx.measureText(label).width + 12, x = fr.baseRight ? box.x + 6 : box.x + box.w - w - 6, y = box.y + 6;
+      octx.fillStyle = "rgba(10,16,24,.75)"; octx.fillRect(x, y, w, 20);
+      octx.fillStyle = fr.level === "ok" ? "#45c27a" : fr.level === "warn" ? "#f0a33a" : "#ef6b5e";
+      octx.textAlign = "left"; octx.fillText(label, x + 6, y + 14);
+    }
     if (!S.overlayOn) return;
     // white = found by the normal search, orange = found by the targeted search near the predicted path
     (S.lastBlobs || []).forEach(b => { octx.strokeStyle = b.weak ? "rgba(255,160,60,.95)" : S.lastRej ? "rgba(255,255,255,.95)" : "rgba(255,255,255,.55)"; octx.lineWidth = b.weak || S.lastRej ? 2 : 1; octx.beginPath(); octx.arc(X(b.u), Y(b.v), S.lastRej ? 9 : 6, 0, Math.PI * 2); octx.stroke(); });
@@ -1632,10 +1768,32 @@ const Core = (() => {
   }
 
   // ---- calibration
+  // Hold a finger on the picture: a magnifier in the top corner shows what is under the cross-hair. Lift, then «Conferma punto».
+  // A placed point can be dragged again; starting near it, it moves at a quarter of the finger's speed, for precision.
+  // A second finger (pinch, slip) cancels the drag instead of placing anything. Live: one frame is frozen while you calibrate.
   function startCal() {
     if (!S.mode || S.mode === "demo") { msg("Avvia prima la fotocamera o un video, poi calibra.", true); return; }
-    S.calStep = 0; S.calPts = []; $("btnSkip").hidden = true; $("btnCal").textContent = "Annulla";
-    hint("Tocca " + CAL_NAME[0]); renderSteps(); drawOverlay();
+    S.calStep = 0; S.calPts = []; S.calCur = null; S.calLoupe = null; S.calSnap = null; drag.id = null;
+    if (S.mode === "live" && video.videoWidth) {
+      const c = document.createElement("canvas"); c.width = video.videoWidth; c.height = video.videoHeight;
+      try { c.getContext("2d").drawImage(video, 0, 0); S.calSnap = c; } catch (e) { S.calSnap = null; }
+    }
+    $("btnCal").textContent = "Annulla calibrazione"; $("stage").classList.add("calibrating"); $("calBar").hidden = false;
+    calUI(); renderSteps(); drawOverlay();
+    $("stage").scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+  function calUI() {
+    if (S.calStep < 0) return;
+    const i = S.calStep, name = CAL_NAME[i];
+    const short = ["Segno centrale del fondo", "T del servizio", "Rete, al centro"][i];
+    hint(S.calLoupe ? "" : `${i + 1} · ${short}` + (S.calCur ? " · conferma sotto" : ""));
+    $("calTxt").textContent = `Punto ${i + 1}: ${name}${i === 2 ? " (facoltativo)" : ""}. ` + (S.calCur
+      ? "Per correggerlo trascina vicino al punto giallo: si sposta piano, per la precisione."
+      : "Tieni il dito sull'immagine: la lente in alto ingrandisce il punto sotto il mirino. Lascia quando è giusto.");
+    $("calOk").disabled = !S.calCur || !!S.calLoupe;
+    $("calSkip").hidden = i === 0;
+    $("calSkip").textContent = i === 1 ? "Salta: la T non si vede" : "Salta: la rete non si vede";
+    $("calUndo").hidden = i === 0;
   }
   function endCal(save) {
     if (save && S.calPts.length < 2) {
@@ -1647,26 +1805,91 @@ const Core = (() => {
       S.calTilt = S.mode === "live" && S.tilt ? S.tilt.G.slice() : null; store.set("calTilt", S.calTilt); S.moved = false;
       buildMap();
       if (S.geo && S.geo.suspect) msg("Calibrazione sospetta: la distanza del telefono che ne risulta non è credibile. Controlla di aver toccato i punti giusti e l'obiettivo impostato, poi ricalibra.", true);
-      else if (S.mode === "file") { msg("Campo calibrato su questo video. Tocca «Analizza dall'inizio»."); setStatus("Pronto"); }
-      else msg("Campo calibrato. Servi: la velocità compare poco dopo che la pallina esce dall'inquadratura.");
+      else if (S.mode === "file") { msg("Campo calibrato su questo video. " + (S.frame ? frameText(S.frame) + " " : "") + "Tocca «Analizza dall'inizio»."); setStatus("Pronto"); }
+      else msg("Campo calibrato. " + (S.frame ? frameText(S.frame) + " " : "") + "Servi: la velocità compare poco dopo che la pallina esce dall'inquadratura.", S.frame && S.frame.level === "bad");
     }
-    S.calStep = -1; S.calPts = []; hint(""); $("btnSkip").hidden = true; $("btnCal").textContent = "Calibra il campo"; renderSteps(); drawOverlay();
+    S.calStep = -1; S.calPts = []; S.calCur = null; S.calLoupe = null; S.calSnap = null; drag.id = null;
+    hint(""); $("calBar").hidden = true; $("stage").classList.remove("calibrating");
+    $("btnCal").textContent = "Calibra il campo"; renderSteps(); drawOverlay();
   }
   function nextCal() {
-    S.calStep++;
+    S.calStep++; S.calCur = null;
     if (S.calStep > 2) { endCal(true); return; }
-    $("btnSkip").hidden = S.calStep === 0;
-    hint("Tocca " + CAL_NAME[S.calStep] + " (se non si vede, salta)");
-    renderSteps();
+    calUI(); renderSteps(); drawOverlay();
   }
-  overlay.addEventListener("pointerup", e => {
+  function confirmCal() {
+    const c = S.calCur; if (S.calStep < 0 || !c || S.calLoupe) return;
+    if (S.calPts.some(p => Math.abs(p.u - c.u) < 0.02)) { $("calTxt").textContent = "Troppo vicino al punto precedente: porta il mirino su " + CAL_NAME[S.calStep] + "."; return; }
+    S.calPts.push({ u: c.u, v: c.v, x: CAL_X[S.calStep] }); nextCal();
+  }
+  function undoCal() {
+    if (S.calStep <= 0) return;
+    S.calStep--;
+    const k = S.calPts.findIndex(p => p.x === CAL_X[S.calStep]);
+    S.calCur = k >= 0 ? (({ u, v }) => ({ u, v }))(S.calPts.splice(k, 1)[0]) : null;
+    calUI(); renderSteps(); drawOverlay();
+  }
+  function drawCalCursor(X, Y, box) {
+    const c = S.calCur; if (!c) return;
+    const x = X(c.u), y = Y(c.v);
+    octx.strokeStyle = "rgba(10,16,24,.8)"; octx.lineWidth = 4;
+    octx.beginPath(); octx.arc(x, y, 9, 0, Math.PI * 2); octx.stroke();
+    octx.strokeStyle = "#d4ef4a"; octx.lineWidth = 2;
+    octx.beginPath(); octx.arc(x, y, 9, 0, Math.PI * 2); octx.stroke();
+    for (const [a, b] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) { octx.beginPath(); octx.moveTo(x + a * 13, y + b * 13); octx.lineTo(x + a * 21, y + b * 21); octx.stroke(); }
+    if (!S.calLoupe) return;
+    // the magnifier sits in the top corner away from the finger, so the finger never covers it
+    const src = S.calSnap || video, sw = S.calSnap ? S.calSnap.width : video.videoWidth, sh = S.calSnap ? S.calSnap.height : video.videoHeight;
+    if (!sw || !sh) return;
+    const R = Math.max(44, Math.min(80, box.h * 0.32)), Z = 4, m = 8;
+    const cx = S.calLoupe.right ? box.x + box.w - R - m : box.x + R + m, cy = box.y + R + m;
+    const hw = R / Z * sw / box.w, hh = R / Z * sh / box.h, sx = c.u * sw, sy = c.v * sh;
+    octx.save(); octx.beginPath(); octx.arc(cx, cy, R, 0, Math.PI * 2); octx.clip();
+    octx.fillStyle = "#000"; octx.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+    // Safari draws nothing if the source rectangle leaves the picture: cut it to the picture first
+    const x0 = sx - hw, y0 = sy - hh, a0 = Math.max(0, x0), b0 = Math.max(0, y0), a1 = Math.min(sw, sx + hw), b1 = Math.min(sh, sy + hh), k = R / hw, kv = R / hh;
+    if (a1 > a0 && b1 > b0) { try { octx.drawImage(src, a0, b0, a1 - a0, b1 - b0, cx - R + (a0 - x0) * k, cy - R + (b0 - y0) * kv, (a1 - a0) * k, (b1 - b0) * kv); } catch (e) { /* frame not ready */ } }
+    octx.strokeStyle = "rgba(255,50,50,.95)"; octx.lineWidth = 1.5; octx.beginPath();
+    octx.moveTo(cx - R, cy); octx.lineTo(cx - 5, cy); octx.moveTo(cx + 5, cy); octx.lineTo(cx + R, cy);
+    octx.moveTo(cx, cy - R); octx.lineTo(cx, cy - 5); octx.moveTo(cx, cy + 5); octx.lineTo(cx, cy + R); octx.stroke();
+    octx.restore();
+    octx.strokeStyle = "#fff"; octx.lineWidth = 3; octx.beginPath(); octx.arc(cx, cy, R, 0, Math.PI * 2); octx.stroke();
+  }
+  const drag = { id: null };
+  function fingerUV(e) {
+    const box = contentBox(); if (!box) return null;
+    const r = overlay.getBoundingClientRect();
+    return { u: (e.clientX - r.left - box.x) / box.w, v: (e.clientY - r.top - box.y) / box.h, box };
+  }
+  overlay.addEventListener("pointerdown", e => {
     if (S.calStep < 0) return;
-    const box = contentBox(); if (!box) return;
-    const r = overlay.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
-    const u = (px - box.x) / box.w, v = (py - box.y) / box.h; if (u < 0 || u > 1 || v < 0 || v > 1) return;
-    if (S.calPts.some(p => Math.abs(p.u - u) < 0.02)) { hint("Troppo vicino al punto precedente: tocca " + CAL_NAME[S.calStep]); return; }
-    S.calPts.push({ u, v, x: CAL_X[S.calStep] }); nextCal(); drawOverlay();
+    e.preventDefault();
+    if (drag.id != null) {                       // a second finger: a pinch or a slip, not a point. Put things back.
+      S.calCur = drag.prev; drag.id = null; S.calLoupe = null; calUI(); drawOverlay(); return;
+    }
+    const p = fingerUV(e); if (!p || p.u < 0 || p.u > 1 || p.v < 0 || p.v > 1) return;
+    const c = S.calCur, near = !!c && Math.hypot((c.u - p.u) * p.box.w, (c.v - p.v) * p.box.h) < 44;
+    try { overlay.setPointerCapture(e.pointerId); } catch (err) { /* not supported */ }
+    Object.assign(drag, { id: e.pointerId, prev: c, fine: near, x0: e.clientX, y0: e.clientY, base: near ? { u: c.u, v: c.v } : { u: p.u, v: p.v } });
+    S.calCur = drag.base; S.calLoupe = { right: p.u < 0.5 }; calUI(); drawOverlay();
   });
+  overlay.addEventListener("pointermove", e => {
+    if (e.pointerId !== drag.id) return;
+    e.preventDefault();
+    const p = fingerUV(e); if (!p) return;
+    const k = drag.fine ? 0.25 : 1, cl = x => Math.max(0, Math.min(1, x));
+    S.calCur = { u: cl(drag.base.u + k * (e.clientX - drag.x0) / p.box.w), v: cl(drag.base.v + k * (e.clientY - drag.y0) / p.box.h) };
+    // the finger walked under the magnifier: move it to the other corner
+    if (p.v < 0.5 && (S.calLoupe.right ? p.u > 0.62 : p.u < 0.38)) S.calLoupe.right = !S.calLoupe.right;
+    drawOverlay();
+  });
+  const endDrag = (e, undo) => {
+    if (e.pointerId !== drag.id) return;
+    if (undo) S.calCur = drag.prev;
+    drag.id = null; S.calLoupe = null; calUI(); drawOverlay();
+  };
+  overlay.addEventListener("pointerup", e => endDrag(e, false));
+  overlay.addEventListener("pointercancel", e => endDrag(e, true));
 
   // ---- controls
   $("btnCam").onclick = () => { startTilt(); if (S.set.voice) voice.unlock(); startCamera(); };
@@ -1722,7 +1945,10 @@ const Core = (() => {
   $("rateSel").onchange = e => { video.playbackRate = Number(e.target.value) || 1; };
   $("slowSel").onchange = e => { S.slow = Number(e.target.value) || 1; resetDetection(); buildMap(); };
   $("btnCal").onclick = () => (S.calStep >= 0 ? endCal(false) : startCal());
-  $("btnSkip").onclick = () => nextCal();
+  $("calOk").onclick = confirmCal;
+  $("calSkip").onclick = () => { if (S.calStep >= 0) { S.calCur = null; nextCal(); } };
+  $("calUndo").onclick = undoCal;
+  $("calCancel").onclick = () => endCal(false);
   // slider to the right = more sensitive = lower colour-difference threshold
   $("thr").oninput = e => { S.thr = 140 - Number(e.target.value); };
   // ---- setup: dropdowns and the quick per-serve buttons
