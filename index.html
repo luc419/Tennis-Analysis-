@@ -115,6 +115,10 @@ input[type=range] { width: 160px; accent-color: var(--court); }
 .steps span.cur { border-color: var(--court); color: var(--court); font-weight: 600; }
 .steps span.ok { border-color: var(--good); color: var(--good); }
 .msg { font-size: 13px; color: var(--muted); }
+.fb-title { margin: 0; font-size: 16px; font-weight: 600; }
+.fb-title.ok { color: var(--good); } .fb-title.warn { color: var(--warn); } .fb-title.bad { color: var(--bad); }
+#fbBar { display: block; width: 100%; height: auto; max-width: 520px; }
+#fbBar text { font: 600 11px var(--body); }
 .msg.err { color: var(--bad); }
 
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 14px; }
@@ -176,6 +180,12 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
       <button id="calUndo" hidden>Punto precedente</button>
       <button id="calCancel">Annulla</button>
     </div>
+  </section>
+
+  <section class="panel" id="frameBox" hidden aria-live="polite">
+    <p class="fb-title" id="fbTitle"></p>
+    <svg id="fbBar" viewBox="0 0 340 74" role="img"></svg>
+    <p class="msg" id="fbSub"></p>
   </section>
 
   <section class="panel">
@@ -242,7 +252,6 @@ details ol, details ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap
       <label for="offset">Distanza dal segno centrale quando servi<select id="offset"></select></label>
       <label for="singlesDist">Distanza telefono – riga laterale del singolo<select id="singlesDist"></select></label>
     </div>
-    <p class="msg" id="frameInfo" hidden></p>
     <p class="msg" id="geoInfo"></p>
     <p class="msg">Con il telefono fermo, segna sul video i punti lungo il centro del campo: il segno centrale della linea di fondo e la T del servizio, più la rete al centro solo se è nell'inquadratura (altrimenti salta). Tieni il dito sull'immagine: compare una lente che ingrandisce il punto sotto il mirino. Trascina finché il mirino è sul punto, lascia e tocca «Conferma punto». Per ritoccarlo, trascina vicino al punto giallo: si muove piano, per la precisione. Dal vivo l'immagine resta ferma finché calibri. Il programma usa queste misure ufficiali (0 m, 5,49 m, 11,89 m) per convertire i pixel in metri, e con l'obiettivo scelto stima da solo quanto è lontano il telefono.</p>
   </section>
@@ -1092,35 +1101,67 @@ const Core = (() => {
     if (S.mode === "file" && S.fileInfo) return S.fileInfo.avgFps * (S.slow || 1);
     return 60;
   }
-  function frameText(fr) {
-    const m = v => v.toFixed(1).replace(".", ",") + " m";
-    let t = `Inquadratura: da ${m(Math.max(0, fr.back))} dietro il fondo fino a ${m(fr.reach)}. A ${fr.kmh} km/h e ${Math.round(fr.fps)} fps vedo la palla in circa ${fr.npos} posizioni`;
-    t += fr.npos >= 8 ? "." : fr.npos >= 6 ? " (al limite: ne servono almeno 5 nitide)." : ": troppo poche, molti servizi non verranno misurati.";
-    const tips = [];
-    if (fr.away > 0.05) tips.push(`allontana il telefono dal campo di almeno ${m(Math.max(0.5, Math.ceil(fr.away * 2) / 2))}`);
-    if (fr.shift > 0) tips.push(`spostalo di circa ${m(Math.ceil(fr.shift * 2) / 2)} lungo il campo verso la rete`);
-    if (fr.shift < 0) tips.push(`spostalo di circa ${m(Math.ceil(-fr.shift * 2) / 2)} lungo il campo verso il fondo, così il segno centrale non esce dall'immagine`);
-    if (fr.tilt != null && fr.tilt > 2) tips.push(`raddrizzalo: la linea centrale nell'immagine pende di circa ${Math.round(fr.tilt)}° (telefono inclinato o girato rispetto al campo)`);
-    if (tips.length) t += " Per misurare meglio: " + tips.join("; ") + ", poi ricalibra.";
-    else if (fr.level === "ok") t += " Posizione buona.";
-    return t;
+  const FRAME_GOOD = [0.5, 8.5];   // what the picture should cover: from half a metre behind the baseline to 8.5 m
+  // the advice in plain words: one action on top, the why underneath
+  function frameAdvice(fr) {
+    const m = v => v.toFixed(1).replace(".", ",").replace(/,0$/, "") + " m", half = v => Math.max(0.5, Math.ceil(v * 2) / 2);
+    const acts = [];
+    if (fr.away > 0.05) acts.push(`allontana il telefono dal campo di ${m(half(fr.away))}`);
+    if (fr.shift > 0) acts.push(`${acts.length ? "spostalo" : "sposta il telefono"} di ${m(half(fr.shift))} verso la rete`);
+    if (fr.shift < 0) acts.push(`${acts.length ? "spostalo" : "sposta il telefono"} di ${m(half(-fr.shift))} verso il fondo`);
+    const tilted = fr.tilt != null && fr.tilt > 2, slow = S.mode === "live" && fr.fps < 50;
+    let title, level = fr.level;
+    if (acts.length) title = acts.join(", poi ") + ", poi ricalibra.";
+    else if (tilted) title = "raddrizza il telefono, poi ricalibra.";
+    else if (slow && fr.npos < 8) title = "il telefono è lento: chiudi le altre app.";
+    else { title = "posizione buona."; level = "ok"; }
+    title = title[0].toUpperCase() + title.slice(1);
+    const why = [];
+    if (fr.reach < 8.45) why.push(`L'immagine arriva solo a ${m(fr.reach)} dalla linea di fondo e la palla esce troppo presto: deve arrivare almeno a 8,5 m (3 m oltre la T).`);
+    else why.push(`L'immagine arriva a ${m(fr.reach)} dalla linea di fondo: la palla resta in vista abbastanza a lungo.`);
+    if (fr.back < 0.45) why.push("La linea di fondo è troppo vicina al bordo: lascia almeno mezzo metro di campo dietro.");
+    else if (fr.back > 1.3 && fr.reach < 8.45) why.push(`Dietro la linea di fondo ci sono ${m(fr.back)} di campo inutili.`);
+    if (tilted) why.push(`La linea centrale nell'immagine è storta di circa ${Math.round(fr.tilt)}°: il telefono è inclinato di lato o non guarda dritto il campo.`);
+    if (slow) why.push(`Il telefono analizza ${Math.round(fr.fps)} fotogrammi al secondo invece di 60: chiudi le altre app e togli il risparmio energetico.`);
+    return { title, level, sub: why.join(" ") };
+  }
+  // the court from above, as a strip: what the picture covers now (blue) and what it should cover (green).
+  // Drawn the same way round as the picture: if the baseline is on the right of the video, it is on the right here too.
+  function frameBar(fr) {
+    const X0 = -3, X1 = 12.5, L = 40, R = 336, flip = fr.baseRight;
+    const px = x => { const k = (Math.max(X0, Math.min(X1, x)) - X0) / (X1 - X0); return L + (flip ? 1 - k : k) * (R - L); };
+    const span = (x0, x1) => { const p = px(x0), q = px(x1); return [Math.min(p, q), Math.abs(q - p)]; };
+    const [a, aw] = span(-fr.back, fr.reach), [g, gw] = span(-FRAME_GOOD[0], FRAME_GOOD[1]), [c, cw] = span(-1.5, 12.3), [o, ow] = span(FRAME_GOOD[1], X1);
+    let h = `<rect x="${c}" y="4" width="${cw}" height="46" rx="3" style="fill: var(--bg)"/>`;
+    h += `<text x="2" y="19" style="fill: var(--court)">Ora</text><rect x="${a}" y="9" width="${Math.max(2, aw)}" height="14" rx="3" style="fill: var(--court); opacity: .85"/>`;
+    h += `<text x="2" y="41" style="fill: var(--good)">Serve</text><rect x="${g}" y="31" width="${gw}" height="14" rx="3" style="fill: none; stroke: var(--good); stroke-width: 2; stroke-dasharray: 5 3"/>`;
+    h += `<path d="M${o} 38 h${ow}" style="stroke: var(--good); stroke-width: 2; stroke-dasharray: 5 3"/>`;
+    for (const [x, t] of [[0, "Fondo"], [5.485, "T"], [11.885, "Rete"]]) {
+      h += `<line x1="${px(x)}" y1="4" x2="${px(x)}" y2="54" style="stroke: var(--fg); stroke-width: 1.5"/>`;
+      h += `<text x="${px(x)}" y="68" text-anchor="middle" style="fill: var(--muted)">${t}</text>`;
+    }
+    return h;
   }
   function renderFrame() {
-    const el = $("frameInfo"), gi = S.geoIn;
+    const box = $("frameBox"), gi = S.geoIn;
     S.frame = gi && (S.mode === "live" || S.mode === "file") ? Core.framing(gi.calib, { aspect: gi.st.aspect, f: (Core.LENSES[S.set.lens] || Core.LENSES.wide).f, fps: effFps() }) : null;
-    if (!S.frame) { el.hidden = true; return; }
-    el.hidden = false; el.className = "msg" + (S.frame.level === "bad" ? " err" : ""); el.textContent = frameText(S.frame);
+    if (!S.frame || S.calStep >= 0) { box.hidden = true; return; }
+    const a = frameAdvice(S.frame);
+    box.hidden = false;
+    $("fbTitle").textContent = a.title; $("fbTitle").className = "fb-title " + a.level;
+    $("fbBar").innerHTML = frameBar(S.frame);
+    $("fbBar").setAttribute("aria-label", `Campo visto ora da ${S.frame.back.toFixed(1)} m dietro il fondo a ${S.frame.reach.toFixed(1)} m; da vedere: da mezzo metro dietro il fondo ad almeno 8,5 m`);
+    $("fbSub").textContent = a.sub;
   }
+
   function renderGeo() {
     const el = $("geoInfo"), g = S.geo, f1 = v => v.toFixed(1).replace(".", ",");
-    if (!g) { el.className = "msg"; el.textContent = "Dopo la calibrazione qui compaiono la distanza stimata del telefono e l'altezza d'impatto."; return; }
-    let t = `Telefono a ${f1(g.dist - HALF_SINGLES)} m dalla riga del singolo (${S.set.singlesDist >= 0 ? "impostata" : "stimata dall'obiettivo"})`;
-    if (g.distFromHeight) t += `, dall'altezza del telefono risultano ${f1(g.distFromHeight - HALF_SINGLES)} m`;
-    if (g.suspect) t += ". Distanza non credibile: ricontrolla i punti toccati e l'obiettivo";
-    t += `. Impatto a circa ${f1(g.contactH)} m, percorso reale più lungo del ${f1((g.pathFactor - 1) * 100)}%.`;
-    const bad = g.suspect || (g.mismatch != null && g.mismatch > 0.2);
-    if (bad) t += " Le due distanze non coincidono: controlla che il telefono sia dritto e che obiettivo e altezza siano giusti, oppure imposta la distanza a mano.";
-    el.className = "msg" + (bad ? " err" : ""); el.textContent = t;
+    if (!g) { el.className = "msg"; el.textContent = ""; return; }
+    if (g.suspect) { el.className = "msg err"; el.textContent = "La calibrazione non torna: il telefono risulterebbe a una distanza impossibile. Ricalibra segnando il segno centrale della linea di fondo e la T, con l'obiettivo 1x."; return; }
+    let t = `Telefono a circa ${f1(g.dist - HALF_SINGLES)} m dalla riga laterale del singolo${S.set.singlesDist >= 0 ? " (impostata a mano)" : ""}.`;
+    // the taps sit far higher or lower in the picture than a level phone at this height would show them
+    if (g.mismatch != null && g.mismatch > 0.2) t += " Il telefono sembra inclinato in su o in giù, oppure l'«Altezza del telefono da terra» impostata qui sotto non è quella vera: mettilo in bolla e controlla l'altezza.";
+    el.className = "msg"; el.textContent = t;
   }
   function renderSteps() {
     const spans = $("steps").children;
@@ -1778,7 +1819,7 @@ const Core = (() => {
       const c = document.createElement("canvas"); c.width = video.videoWidth; c.height = video.videoHeight;
       try { c.getContext("2d").drawImage(video, 0, 0); S.calSnap = c; } catch (e) { S.calSnap = null; }
     }
-    $("btnCal").textContent = "Annulla calibrazione"; $("stage").classList.add("calibrating"); $("calBar").hidden = false;
+    $("btnCal").textContent = "Annulla calibrazione"; $("stage").classList.add("calibrating"); $("calBar").hidden = false; $("frameBox").hidden = true;
     calUI(); renderSteps(); drawOverlay();
     $("stage").scrollIntoView({ block: "start", behavior: "smooth" });
   }
@@ -1805,12 +1846,12 @@ const Core = (() => {
       S.calTilt = S.mode === "live" && S.tilt ? S.tilt.G.slice() : null; store.set("calTilt", S.calTilt); S.moved = false;
       buildMap();
       if (S.geo && S.geo.suspect) msg("Calibrazione sospetta: la distanza del telefono che ne risulta non è credibile. Controlla di aver toccato i punti giusti e l'obiettivo impostato, poi ricalibra.", true);
-      else if (S.mode === "file") { msg("Campo calibrato su questo video. " + (S.frame ? frameText(S.frame) + " " : "") + "Tocca «Analizza dall'inizio»."); setStatus("Pronto"); }
-      else msg("Campo calibrato. " + (S.frame ? frameText(S.frame) + " " : "") + "Servi: la velocità compare poco dopo che la pallina esce dall'inquadratura.", S.frame && S.frame.level === "bad");
+      else if (S.mode === "file") { msg("Campo calibrato su questo video. Tocca «Analizza dall'inizio»."); setStatus("Pronto"); }
+      else msg(S.frame && frameAdvice(S.frame).level !== "ok" ? "Campo calibrato. Guarda il consiglio sotto l'immagine." : "Campo calibrato. Servi: la velocità compare poco dopo che la pallina esce dall'inquadratura.");
     }
     S.calStep = -1; S.calPts = []; S.calCur = null; S.calLoupe = null; S.calSnap = null; drag.id = null;
     hint(""); $("calBar").hidden = true; $("stage").classList.remove("calibrating");
-    $("btnCal").textContent = "Calibra il campo"; renderSteps(); drawOverlay();
+    $("btnCal").textContent = "Calibra il campo"; renderSteps(); renderFrame(); drawOverlay();
   }
   function nextCal() {
     S.calStep++; S.calCur = null;
