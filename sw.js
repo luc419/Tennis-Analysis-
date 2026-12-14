@@ -1,6 +1,6 @@
 // Radar Servizio: lets the page open without internet (e.g. under an indoor tennis bubble).
 // The page itself: try the network first (so updates arrive as soon as you are online), fall back to the saved copy.
-// Fonts: saved copy first.
+// Fonts and the skeleton model: saved copy first.
 const CACHE = "radar-servizio-v1";
 
 self.addEventListener("install", e => {
@@ -42,7 +42,10 @@ self.addEventListener("fetch", e => {
         .then(res => saveCopy(req, res))
         .catch(() => caches.match(req).then(r => r || caches.match("./index.html")))
     );
-  } else if (url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com") {
+  } else if (url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com"
+      // the skeleton model of the technique analysis (library and weights): kept after the first use, so it works without signal
+      || (url.hostname === "cdn.jsdelivr.net" && url.pathname.startsWith("/npm/@mediapipe/"))
+      || (url.hostname === "storage.googleapis.com" && url.pathname.startsWith("/mediapipe-models/"))) {
     e.respondWith(caches.match(req).then(r => r || fetch(req).then(res => saveCopy(req, res))));
   }
 });
