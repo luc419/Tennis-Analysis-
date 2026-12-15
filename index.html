@@ -2302,8 +2302,11 @@ const Core = (() => {
     const txt = (t, x, y, col) => { g.font = `700 ${Math.round(20 * s)}px system-ui`; g.lineWidth = 5 * s; g.strokeStyle = "rgba(0,0,0,.8)"; g.lineJoin = "round"; g.strokeText(t, x, y); g.fillStyle = col || "#fff"; g.fillText(t, x, y); };
     const wedge = (B, a0, d, r, col) => { g.fillStyle = col; g.beginPath(); g.moveTo(...B); g.arc(B[0], B[1], r, a0, a0 + d, d < 0); g.closePath(); g.fill(); };
     const dash = (A, B) => { g.save(); g.setLineDash([7 * s, 6 * s]); g.strokeStyle = "#fff"; g.lineWidth = 2.5 * s; g.beginPath(); g.moveTo(...A); g.lineTo(...B); g.stroke(); g.restore(); };
+    // on the racket-drop frame the elbow is read in the picture (the depth estimate fails there): show the measure itself
+    const MD = R.measures.elbowDrop, dropHere = MD && MD.q === "bassa" && R.frames[MD.i] === f;
     const bend = ([a, b, c], big, col) => {
-      const j = window.Tech.joint(f.p, f.w, a, b, c), v = Math.round(180 - j.v), pre = j.q === "buona" ? "" : "~";
+      const j = window.Tech.joint(f.p, f.w, a, b, c), own = dropHere && b === I.el[1];
+      const v = Math.round(own ? MD.v : 180 - j.v), pre = !own && j.q === "buona" ? "" : "~";
       const A = P[a], B = P[b], C = P[c], e = [B[0] - A[0], B[1] - A[1]], L1 = Math.hypot(...e), u = [C[0] - B[0], C[1] - B[1]], L2 = Math.hypot(...u);
       if (L1 < 2 || L2 < 2) return;
       const a0 = Math.atan2(e[1], e[0]); let d = Math.atan2(u[1], u[0]) - a0; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
@@ -2397,7 +2400,7 @@ const Core = (() => {
     "": "Il numero su ginocchia e gomito è quanto sono piegati: 0° = dritti. Il cerchio giallo è la palla. «~» = stima meno precisa (l'arto punta verso il telefono). Con «Vedi» su una misura la trovi disegnata.",
     kneeFront: "Ginocchio davanti: la linea tratteggiata continua la coscia, cioè dov'è la gamba quando è dritta; lo spicchio giallo tra la linea e lo stinco è quanto è piegata.",
     kneeBack: "Ginocchio dietro: la linea tratteggiata continua la coscia (gamba dritta); lo spicchio giallo è quanto è piegata.",
-    elbowDrop: "Gomito del braccio che colpisce, nel momento in cui è più piegato: la linea tratteggiata continua il braccio (gomito dritto); lo spicchio giallo fino all'avambraccio è quanto è piegato.",
+    elbowDrop: "Gomito del braccio che colpisce, nell'istante in cui la racchetta cade dietro la schiena (gomito in alto, mano scesa dietro la testa): la linea tratteggiata continua il braccio (gomito dritto); lo spicchio giallo fino all'avambraccio è quanto è piegato. Il numero è indicativo: l'avambraccio lì va verso il telefono o lontano da lui.",
     elbowHit: "Gomito all'impatto: la linea tratteggiata continua il braccio (gomito dritto); lo spicchio giallo è quanto manca al braccio disteso.",
     trunkBack: "Busto: la linea tratteggiata è la verticale dalle anche; la linea bianca va dalle anche alle spalle. Lo spicchio è quanto sei inclinato indietro.",
     wristHit: "Altezza del polso da terra all'impatto (la scala viene dalla tua altezza).",
@@ -2708,9 +2711,24 @@ async function analyze(v, o) {
   const stance0 = Math.abs(f0.p[I.toe].x - f0.p[I.btoe].x) * mpp, stanceLoad = Math.abs(fL.p[I.ank].x - fL.p[I.bank].x) * mpp;
   // how far forward the foremost foot lands, from where the front foot started (along the court, toward the net)
   const landFwd = iLand >= 0 ? (Math.max(fwd * frames[iLand].p[I.toe].x, fwd * frames[iLand].p[I.btoe].x) - fwd * footFront(f0)) * mpp : null;
-  // racket behind the back: the hitting elbow at its most bent between the loading and the impact
-  let iElb = iLoad, elbMin = null;
-  for (let i = iLoad; i < iHit; i++) { const e = joint(frames[i].p, frames[i].w, I.sh, I.el, I.wr); if (!elbMin || e.v < elbMin.v) { elbMin = e; iElb = i; } }
+  // racket behind the back: the instant the elbow points up (above the shoulder) and the hand has dropped lowest
+  // under it, just before the arm swings up to the ball. The trophy position (racket up, elbow at shoulder height)
+  // bends the elbow about as much, so "most bent elbow" alone picks it by mistake.
+  let iElb = -1, low = -Infinity;
+  for (let i = iToss; i < iHit; i++) {
+    const p = frames[i].p, fa = Math.hypot(p[I.wr].x - p[I.el].x, p[I.wr].y - p[I.el].y), ua = Math.hypot(p[I.el].x - p[I.sh].x, p[I.el].y - p[I.sh].y);
+    const elbowUp = (p[I.sh].y - p[I.el].y) / ua, handDown = (p[I.wr].y - p[I.el].y) / fa;
+    if (elbowUp > 0.3 && handDown > low) { low = handDown; iElb = i; }
+  }
+  let elbMin;
+  // at this instant the forearm points behind the back, toward or away from the phone: MediaPipe's depth there is
+  // unreliable (it can read a bent elbow as straight), so the angle is read in the picture, median of 3 frames, and marked weak
+  if (iElb >= 0) elbMin = { v: med([iElb - 1, iElb, iElb + 1].filter(i => i >= 0 && i < frames.length).map(i => ang2(frames[i].p[I.sh], frames[i].p[I.el], frames[i].p[I.wr]))), q: "bassa" };
+  else {   // the elbow never shows above the shoulder: fall back to the most bent elbow, and say the reading is weak
+    iElb = iLoad; elbMin = null;
+    for (let i = iLoad; i < iHit; i++) { const e = joint(frames[i].p, frames[i].w, I.sh, I.el, I.wr); if (!elbMin || e.v < elbMin.v) { elbMin = e; iElb = i; } }
+    elbMin = { ...elbMin, q: "bassa" };
+  }
   const measures = {
     kneeFront: { v: 180 - kneeF.v, q: kneeF.q, i: iKF }, kneeBack: { v: 180 - kneeB.v, q: kneeB.q, i: iKB },
     hipDrop: { v: (hip(f0) - hip(fL)) * 100, i: iLoad }, hipLift: { v: (hip(fH) - hip(f0)) * 100, i: iHit }, airborne: { v: airborne(fH), i: iHit },
@@ -2732,6 +2750,8 @@ async function analyze(v, o) {
 // Reference values only where published studies give one; everything else is marked "solo confronto" (compare with yourself).
 const n0 = v => Math.round(v).toString(), n1 = v => v.toFixed(1).replace(".", ","), n2 = v => v.toFixed(2).replace(".", ",");
 const cm = v => `${Math.round(v)} cm`, m2 = v => `${n2(v)} m`;
+// forward/back measures need the phone at the side of the court; from behind or in front that direction points at the lens
+const SIDE = " Vale con il telefono di lato al campo: se riprendi da dietro o di fronte, avanti e indietro non si vedono.";
 
 // one row per measure: label, value, verdict, frame to jump to, reliability, the reference band if there is one
 function rows(R) {
@@ -2748,16 +2768,18 @@ function rows(R) {
   if (M.tossDrop) add("tossDrop", "Quanto scende la palla prima del colpo", cm(M.tossDrop.v), M.tossDrop.v > 50 ? ["warn", "tanto"] : ["ok", "bene"],
     "Dal punto più alto all'impatto. Regola pratica dei maestri, non da studi: meno scende, più è facile prendere il tempo.");
   if (M.tossFront) add("tossFront", "Palla davanti al corpo", M.tossFront.v >= 0 ? `${cm(M.tossFront.v)} avanti` : `${cm(-M.tossFront.v)} dietro`,
-    M.tossFront.v < 10 ? ["warn", "poco avanti"] : M.tossFront.v > 100 ? ["warn", "troppo avanti"] : ["ok", "bene"], "All'impatto, rispetto alla punta del piede davanti, verso la rete.");
-  add("elbowDrop", "Racchetta dietro la schiena", `gomito piegato ${n0(M.elbowDrop.v)}°`, M.elbowDrop.v < 85 ? ["warn", "poco"] : ["ok", "bene"],
-    "Quanto si piega al massimo il gomito del braccio che colpisce, prima di salire sulla palla (0° = braccio dritto): più è piegato, più lunga è la spinta della racchetta.");
+    M.tossFront.v < 10 ? ["warn", "poco avanti"] : M.tossFront.v > 100 ? ["warn", "troppo avanti"] : ["ok", "bene"], "All'impatto, rispetto alla punta del piede davanti, verso la rete." + SIDE);
+  const dropWeak = M.elbowDrop.q === "bassa";
+  add("elbowDrop", "Racchetta dietro la schiena", `gomito piegato ${dropWeak ? "circa " : ""}${n0(M.elbowDrop.v)}°`, dropWeak ? ["info", "indicativa"] : M.elbowDrop.v < 85 ? ["warn", "poco"] : ["ok", "bene"],
+    "L'istante in cui la racchetta cade dietro la schiena, appena prima di salire sulla palla: il gomito punta in alto e la mano è scesa dietro la testa (0° = braccio dritto). Più il gomito è piegato, più lunga è la spinta della racchetta." +
+    (dropWeak ? " In quell'istante l'avambraccio va dietro la schiena, verso il telefono o lontano da lui: visto di lato l'angolo è solo indicativo. Guarda il fotogramma con «Vedi»." : ""));
   add("elbowHit", "Braccio all'impatto", `gomito piegato ${n0(M.elbowHit.v)}°`, M.elbowHit.v > 35 ? ["warn", "piegato"] : ["ok", "quasi disteso"], "0° = braccio del tutto disteso.");
   add("wristHit", "Altezza del colpo", `polso a ${m2(M.wristHit.v)}`, ["info", "solo confronto"], `La palla è stata colpita a circa ${R.ball ? m2(R.ball.hitH) : "—"} da terra.`);
   add("trunkBack", "Busto inclinato indietro nel caricamento", `${n0(M.trunkBack.v)}°`, ["info", "solo confronto"], "L'angolo tra la linea anche–spalle e la verticale, nel caricamento: più è grande, più sei inarcato all'indietro.");
   add("stance", "Piedi", M.feetTogether.v ? "piede dietro che raggiunge quello davanti" : "piedi fermi e separati", ["info", "stile"],
     `Partenza con i piedi a ${cm(M.stance.v)}. ${M.feetTogether.v ? "Avvicinare i piedi (pinpoint) dà più spinta verso l'alto." : "Piedi separati (platform): più stabile."}`);
   if (M.landing.v != null) add("landing", "Atterraggio", `${cm(M.landing.v)} più avanti`, M.landing.v < 20 ? ["warn", "poco avanti"] : ["ok", "bene"],
-    `Atterri sul piede ${M.landing.foot}, ${cm(M.landing.v)} più avanti di dove avevi il piede davanti all'inizio: il corpo va verso il campo.`);
+    `Atterri sul piede ${M.landing.foot}, ${cm(M.landing.v)} più avanti di dove avevi il piede davanti all'inizio: il corpo va verso il campo.` + SIDE);
   add("tLoadHit", "Ritmo", `${n2(M.tLoadHit.v)} s`, ["info", "solo confronto"], `Dal caricamento all'impatto; dal braccio del lancio in alto all'impatto ${n2(M.tTossHit.v)} s.`);
   return out;
 }
@@ -2798,7 +2820,7 @@ function tips(R) {
   if (M.tossFront && M.tossFront.v >= 10 && M.tossFront.v <= 100) good.push({ i: M.tossFront.i, key: "tossFront", title: "Palla davanti al corpo", what: `${cm(M.tossFront.v)} davanti al piede, così il corpo va verso il campo.` });
   if (M.landing.v != null && M.landing.v >= 20) good.push({ i: M.landing.i, key: "landing", title: "Atterri dentro il campo", what: `${cm(M.landing.v)} più avanti di dove sei partito.` });
   if (M.elbowHit.v <= 35) good.push({ i: M.elbowHit.i, key: "elbowHit", title: "Braccio quasi disteso all'impatto", what: `gomito piegato solo di ${n0(M.elbowHit.v)}°.` });
-  if (M.elbowDrop.v >= 85) good.push({ i: M.elbowDrop.i, key: "elbowDrop", title: "Racchetta ben dietro la schiena", what: `gomito piegato fino a ${n0(M.elbowDrop.v)}°.` });
+  if (M.elbowDrop.v >= 85 && M.elbowDrop.q !== "bassa") good.push({ i: M.elbowDrop.i, key: "elbowDrop", title: "Racchetta ben dietro la schiena", what: `gomito piegato fino a ${n0(M.elbowDrop.v)}°.` });
   return { fix, good: good.slice(0, 3) };
 }
 
