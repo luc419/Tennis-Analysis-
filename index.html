@@ -254,6 +254,28 @@ button.small { min-height: 30px; padding: 3px 10px; font-size: 12px; }
     <p class="msg" id="msg"></p>
   </section>
 
+  <section class="panel" id="anaPanel">
+    <h2>Solo analisi tecnica</h2>
+    <p class="msg">Per studiare il gesto senza misurare la velocità: niente calibrazione del campo. Carica un video ripreso di lato, porta il cursore sull'impatto e analizza. Funziona anche con un video di un professionista.</p>
+    <div class="row"><label class="filebtn">Scegli il video<input type="file" id="anaFile" accept="video/*"></label><span class="muted" id="anaName"></span></div>
+    <div id="anaPick" hidden style="display:grid; gap:8px">
+      <video id="anaVideo" muted playsinline style="width:100%; max-height:60vh; border-radius:10px; background:#000"></video>
+      <div class="row">
+        <button id="anaBack" aria-label="Fotogramma precedente">◀</button>
+        <input type="range" id="anaSeek" min="0" max="1" step="0.001" value="0" aria-label="Istante dell'impatto" style="flex: 1; min-width: 120px">
+        <button id="anaFwd" aria-label="Fotogramma successivo">▶</button>
+      </div>
+      <div class="row">
+        <label class="inline" for="anaWho">Chi è</label><input type="text" id="anaWho" placeholder="io" style="width:8em">
+        <label class="inline" for="anaH">Altezza (cm)</label><input type="number" id="anaH" min="140" max="220" step="1" style="width:5.5em">
+        <label class="inline" for="anaHand">Mano</label><select id="anaHand"><option value="r">destra</option><option value="l">sinistra (mancino)</option></select>
+        <label class="inline" for="anaSlow">Rallentato</label><select id="anaSlow"><option value="auto">capiscilo dalla palla</option><option value="1">no</option><option value="2">×2</option><option value="4">×4</option><option value="8">×8</option></select>
+      </div>
+      <div class="row"><span class="msg" id="anaTime"></span><button class="primary" id="anaGo">Questo è l'impatto: analizza</button></div>
+      <p class="msg">Porta il cursore sull'istante in cui la racchetta colpisce la palla (con ◀ ▶ vai di un fotogramma): l'analisi lo affina da sola. Servono almeno 1,5 secondi di video prima dell'impatto. Le altezze vengono dall'altezza del giocatore. Ripreso di lato valgono tutte le misure; di fronte, da dietro o in diagonale solo altezze, tempi e gomito nel trophy.</p>
+    </div>
+  </section>
+
   <section class="panel">
     <div class="row" style="justify-content: space-between">
       <h2>Ripresa e calibrazione</h2>
@@ -413,6 +435,7 @@ button.small { min-height: 30px; padding: 3px 10px; font-size: 12px; }
         <li>Si usa solo l'obiettivo 1x: lo 0.5x con poca luce perde qualità e fotogrammi, e la pallina veloce si confonde.</li>
         <li>Imposta obiettivo e altezze, calibra, poi servi. La velocità compare appena la pallina passa la rete. Lato e direzione del servizio li stima il programma («Auto»); puoi correggerli dopo ogni servizio.</li>
         <li>«Analisi tecnica ›», sotto la velocità o nello storico, riconosce il tuo scheletro nel secondo e mezzo prima dell'impatto: piegamento delle gambe, lancio di palla, racchetta dietro la schiena, braccio all'impatto, atterraggio, con consigli ed esercizi e il confronto con un altro servizio o un video. Imposta l'altezza e la mano di chi serve. La prima volta scarica il modello dello scheletro (circa 30 MB). Dal vivo la fotocamera viene registrata in sottofondo e il video di ogni servizio misurato resta salvato sul telefono (gli ultimi 20), anche se chiudi l'app: l'analisi si fa dopo, a ripresa ferma, con «Analisi» nello storico. «Cancella» cancella anche questi video.</li>
+        <li>«Solo analisi tecnica»: per studiare il gesto senza misurare la velocità. Carichi un video qualsiasi ripreso di lato (anche di un professionista), porti il cursore sull'impatto e analizzi: niente calibrazione del campo. Se il video è un rallentatore, l'app lo capisce dalla palla che cade.</li>
         <li>Se le due stime della distanza non coincidono, il telefono è probabilmente inclinato o l'obiettivo impostato è sbagliato.</li>
         <li>In basso a sinistra sul video c'è la livella: punta a 0°, pallino verde sotto 1°. La linea azzurra tratteggiata è l'orizzonte vero misurato dal sensore: con il telefono dritto è orizzontale e parallela al bordo superiore della rete.</li>
         <li>Dove metterlo: di lato, dritto verso il campo (mai girato verso il fondo), fermo su un appoggio, a 1–1,5 m da terra. Lungo il campo spostalo verso la rete finché dietro la linea di fondo resta solo mezzo metro – un metro di campo: così l'inquadratura arriva almeno a 8,5 m e a 60 fps la palla si vede in abbastanza posizioni. Dopo la calibrazione il programma controlla l'inquadratura e ti dice di quanto spostarlo.</li>
@@ -2301,6 +2324,46 @@ const Core = (() => {
   });
   $("techClose").onclick = () => { techStop(); clearInterval(techCTimer); $("techPanel").hidden = true; };
 
+  // ---- technique analysis only: any video, no court calibration, no speed
+  const anv = $("anaVideo");
+  const anaTimeTxt = () => { $("anaTime").textContent = "Impatto a " + fmtTime(anv.currentTime); };
+  $("anaFile").onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    S.anaFile = f; if (anv.src) URL.revokeObjectURL(anv.src);
+    anv.src = URL.createObjectURL(f);
+    await new Promise((r, j) => { anv.onloadedmetadata = r; anv.onerror = () => j(); }).catch(() => { $("anaName").textContent = "Questo video non si apre."; });
+    if (!isFinite(anv.duration)) return;
+    $("anaName").textContent = f.name; $("anaSeek").max = anv.duration; $("anaSeek").value = 0; anv.currentTime = 0;
+    if (!$("anaH").value) $("anaH").value = Math.round((S.set.serverH || 1.8) * 100);
+    $("anaHand").value = S.set.hand || "r"; $("anaPick").hidden = false; anaTimeTxt();
+  };
+  $("anaSeek").oninput = e => { anv.currentTime = +e.target.value; anaTimeTxt(); };
+  const anaStep = d => { anv.currentTime = Math.max(0, Math.min(anv.duration || 0, anv.currentTime + d)); $("anaSeek").value = anv.currentTime; anaTimeTxt(); };
+  $("anaBack").onclick = () => anaStep(-1 / 30); $("anaFwd").onclick = () => anaStep(1 / 30);
+  $("anaGo").onclick = async () => {
+    if (!S.anaFile || S.techBusy) return;
+    // the impact as chosen now: finding the slow motion seeks the same video
+    const tImp = +$("anaSeek").value, H = Number($("anaH").value) / 100 || S.set.serverH || 1.8, right = $("anaHand").value !== "l", who = $("anaWho").value.trim();
+    $("anaGo").disabled = true;
+    $("techPanel").hidden = false; $("techOut").hidden = true; $("techPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+    try {
+      let slow = $("anaSlow").value === "auto" ? null : Number($("anaSlow").value) || 1, ballTrack = null, slowNote = "";
+      if (slow == null) {   // how much the video is slowed down, from the falling ball; not seen: taken as normal speed
+        techBusyShow(true, "Capisco se il video è rallentato…", 0);
+        await techWait(() => window.Tech, 8000);
+        if (!window.Tech) { techBusyShow(true, "Il modulo dell'analisi non si è caricato (serve la connessione la prima volta).", 0); return; }
+        const est = await window.Tech.estimateSlow(anv, tImp, H, (p, m) => techBusyShow(true, m || "Capisco se il video è rallentato…", p));
+        if (est) { slow = est.k < 1.25 ? 1 : est.k; ballTrack = est.track; }
+        else { slow = 1; slowNote = " · palla non vista: preso a velocità normale"; }
+      }
+      const R = await techRun({ kind: "file", file: S.anaFile, t: tImp / slow, slow, height: H, right, ballTrack });
+      if (!R) return;
+      techBusyShow(false); TA = R; TAat = null; TB = null; $("techCmpOut").hidden = true; $("techCmpPick").hidden = true;
+      $("techHead").textContent = "Analisi tecnica · " + (who || S.anaFile.name) + (slow > 1 ? ` · rallentato ×${slow.toFixed(1).replace(".", ",")}` : "") + slowNote;
+      techRender(); techCmpOptions();
+    } finally { $("anaGo").disabled = false; }
+  };
+
   // ---- drawing one frame: picture, skeleton, angles, the ball
   const TL = [[11, 13], [13, 15], [15, 19], [23, 25], [25, 27], [27, 29], [27, 31], [29, 31], [11, 23]], TR = [[12, 14], [14, 16], [16, 20], [24, 26], [26, 28], [28, 30], [28, 32], [30, 32], [12, 24]], TM = [[11, 12], [23, 24]];
   // how each angle is measured, drawn on the picture: the dashed line is where the limb would be if it were straight,
@@ -2481,18 +2544,18 @@ const Core = (() => {
     if (!S.techCmpFile || !TA) return;
     $("techCmpGo").disabled = true;
     try {
-      const H = Number($("techCmpH").value) / 100 || S.set.serverH || 1.8, right = $("techCmpHand").value !== "l";
+      const tImpC = +$("techCmpSeek").value, H = Number($("techCmpH").value) / 100 || S.set.serverH || 1.8, right = $("techCmpHand").value !== "l";
       let slow = $("techCmpSlow").value === "auto" ? null : Number($("techCmpSlow").value) || 1, ballTrack = null;
       if (slow == null) {   // how much the video is slowed down, from the falling ball
         techBusyShow(true, "Capisco quanto è rallentato il video…", 0);
         await techWait(() => window.Tech, 8000);
-        const est = await window.Tech.estimateSlow(tcv, tcv.currentTime, H, (p, m) => techBusyShow(true, m || "Capisco quanto è rallentato il video…", p));
+        const est = await window.Tech.estimateSlow(tcv, tImpC, H, (p, m) => techBusyShow(true, m || "Capisco quanto è rallentato il video…", p));
         if (!est) { techBusyShow(true, "Non vedo la palla abbastanza a lungo per capire quanto è rallentato il video: scegli tu «Rallentato» e riprova.", 0); return; }
         slow = est.k < 1.25 ? 1 : est.k; ballTrack = est.track;
       }
       S.techCmpSlowUsed = slow;
       const name = $("techCmpName").value.trim();
-      const R = await techRun({ kind: "file", file: S.techCmpFile, t: tcv.currentTime / slow, slow, height: H, right, ballTrack });
+      const R = await techRun({ kind: "file", file: S.techCmpFile, t: tImpC / slow, slow, height: H, right, ballTrack });
       if (R) { techBusyShow(false); TB = R; TBname = name || "il confronto"; $("techCmpPick").hidden = true; $("techCapB").textContent = (name || S.techCmpFile.name) + (slow > 1 ? ` · rallentato ×${slow.toFixed(1).replace(".", ",")}` : ""); techCmpRender(); }
     }
     finally { $("techCmpGo").disabled = false; }
