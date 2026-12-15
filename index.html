@@ -343,8 +343,14 @@ button.small { min-height: 30px; padding: 3px 10px; font-size: 12px; }
       <div id="techCmpPick" hidden style="display:grid; gap:8px">
         <video id="techCmpVideo" muted playsinline style="width:100%; border-radius:10px; background:#000"></video>
         <input type="range" id="techCmpSeek" min="0" max="1" step="0.001" value="0" aria-label="Istante dell'impatto nel video di confronto">
+        <div class="row">
+          <label class="inline" for="techCmpName">Chi è</label><input type="text" id="techCmpName" placeholder="es. Sinner" style="width:8em">
+          <label class="inline" for="techCmpH">Altezza del giocatore (cm)</label><input type="number" id="techCmpH" min="140" max="220" step="1" style="width:5.5em">
+          <label class="inline" for="techCmpHand">Mano</label><select id="techCmpHand"><option value="r">destra</option><option value="l">sinistra (mancino)</option></select>
+          <label class="inline" for="techCmpSlow">Rallentato</label><select id="techCmpSlow"><option value="auto">capiscilo dalla palla</option><option value="1">no</option><option value="2">×2</option><option value="4">×4</option><option value="8">×8</option></select>
+        </div>
         <div class="row"><span class="msg" id="techCmpTime"></span><button class="primary" id="techCmpGo">Questo è l'impatto: analizza</button></div>
-        <p class="msg">Porta il cursore sull'istante in cui la racchetta colpisce la palla: l'analisi lo affina da sola.</p>
+        <p class="msg">Porta il cursore sull'istante in cui la racchetta colpisce la palla: l'analisi lo affina da sola. Per un professionista scrivi la sua altezza: le misure in metri vengono da lì. Se il video è un rallentatore, l'app lo capisce dalla palla che cade (la gravità è nota); se non la vede abbastanza, scegli tu. Ripreso di fronte o da dietro valgono solo altezze, tempi e angoli delle ginocchia, non «avanti».</p>
       </div>
       <div id="techCmpOut" hidden style="display:grid; gap:10px">
         <div class="side">
@@ -354,6 +360,8 @@ button.small { min-height: 30px; padding: 3px 10px; font-size: 12px; }
         <div class="chips" id="techCPhases"></div>
         <input type="range" id="techCScrub" min="-1.3" max="0.45" step="0.0167" value="0" aria-label="Tempo dall'impatto">
         <div class="row"><button id="techCPlay">▶ Rallentatore ¼</button><span class="msg" id="techCLabel"></span></div>
+        <div id="techCReport" style="display:grid; gap:8px"></div>
+        <h3>Tutte le misure</h3>
         <div class="tablewrap"><table><thead><tr><th>Misura</th><th>Questo</th><th>Confronto</th></tr></thead><tbody id="techCTable"></tbody></table></div>
       </div>
       <details>
@@ -2263,7 +2271,7 @@ const Core = (() => {
       if (!isFinite(techVideo.duration)) { techVideo.currentTime = 1e7; await Promise.race([new Promise(r => { techVideo.onseeked = r; }), new Promise(r => setTimeout(r, 2000))]); }
       const pre = src.t * (src.slow || 1);
       if (pre < 0.9 * (src.slow || 1)) throw new Error("la registrazione era appena ripartita: manca la preparazione del servizio");
-      return await window.Tech.analyze(techVideo, { tImpact: src.t, slow: src.slow || 1, height: S.set.serverH || 1.8, right: S.set.hand !== "l",
+      return await window.Tech.analyze(techVideo, { tImpact: src.t, slow: src.slow || 1, height: src.height || S.set.serverH || 1.8, right: src.right != null ? src.right : S.set.hand !== "l", ballTrack: src.ballTrack,
         onProgress: (p, m) => techBusyShow(true, m, p) });
     } catch (e) {
       techBusyShow(true, "Analisi non riuscita: " + String(e && e.message ? e.message : e).replace(/\.+$/, "") + ".", 0); return null;
@@ -2271,7 +2279,7 @@ const Core = (() => {
       S.techBusy = false; if (url) { techVideo.removeAttribute("src"); techVideo.load(); URL.revokeObjectURL(url); }
     }
   }
-  let TA = null, TB = null, TAat = null, techCur = 0, techTimer = null, techCTimer = null;
+  let TA = null, TB = null, TBname = "il confronto", TAat = null, techCur = 0, techTimer = null, techCTimer = null;
   async function openTech(at) {
     if (S.techBusy) return;
     $("techPanel").hidden = false; $("techOut").hidden = true; $("techPanel").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -2407,6 +2415,11 @@ const Core = (() => {
     hipLift: "Altezza delle anche da terra all'impatto, da confrontare con quando sei fermo.",
     hipDrop: "Altezza delle anche da terra nel momento più basso del caricamento.",
     tossFront: "Verso la rete: dalla punta del piede davanti alla palla nel momento dell'impatto.",
+    ballHit: "L'istante dell'impatto: l'altezza della palla viene dalla sua parabola.",
+    peakToHit: "L'istante dell'impatto: da quando la palla era al punto più alto è passato il tempo indicato.",
+    feetHit: "L'istante dell'impatto: quanto il piede più basso è sopra il terreno.",
+    trophyElbow: "Il caricamento (gambe più piegate): guarda il gomito del braccio che colpisce rispetto alla sua spalla.",
+    tossArmDown: "L'ultimo fotogramma con la mano del lancio sopra la testa: dopo scende.",
   };
   let techFocus = "";
   const techStop = () => { clearInterval(techTimer); techTimer = null; $("techPlay").textContent = "▶ Rallentatore ¼"; };
@@ -2453,7 +2466,7 @@ const Core = (() => {
     const key = at + "|" + S.set.serverH + "|" + S.set.hand;
     let R = S.techRes.get(key);
     if (!R) { R = await techRun(Object.assign({ at }, S.techSrc.get(at))); if (!R) return; S.techRes.set(key, R); techBusyShow(false); }
-    const i = S.hist.findIndex(h => h.at === at); TB = R; $("techCapB").textContent = i >= 0 ? `Servizio ${S.hist.length - i} · ${fmt(S.hist[i].kmh)} km/h` : "Confronto"; techCmpRender();
+    const i = S.hist.findIndex(h => h.at === at); TB = R; TBname = "l'altro servizio"; $("techCapB").textContent = i >= 0 ? `Servizio ${S.hist.length - i} · ${fmt(S.hist[i].kmh)} km/h` : "Confronto"; techCmpRender();
   };
   const tcv = $("techCmpVideo");
   $("techCmpFile").onchange = async e => {
@@ -2467,7 +2480,21 @@ const Core = (() => {
   $("techCmpGo").onclick = async () => {
     if (!S.techCmpFile || !TA) return;
     $("techCmpGo").disabled = true;
-    try { const R = await techRun({ kind: "file", file: S.techCmpFile, t: tcv.currentTime, slow: 1 }); if (R) { techBusyShow(false); TB = R; $("techCmpPick").hidden = true; techCmpRender(); } }
+    try {
+      const H = Number($("techCmpH").value) / 100 || S.set.serverH || 1.8, right = $("techCmpHand").value !== "l";
+      let slow = $("techCmpSlow").value === "auto" ? null : Number($("techCmpSlow").value) || 1, ballTrack = null;
+      if (slow == null) {   // how much the video is slowed down, from the falling ball
+        techBusyShow(true, "Capisco quanto è rallentato il video…", 0);
+        await techWait(() => window.Tech, 8000);
+        const est = await window.Tech.estimateSlow(tcv, tcv.currentTime, H, (p, m) => techBusyShow(true, m || "Capisco quanto è rallentato il video…", p));
+        if (!est) { techBusyShow(true, "Non vedo la palla abbastanza a lungo per capire quanto è rallentato il video: scegli tu «Rallentato» e riprova.", 0); return; }
+        slow = est.k < 1.25 ? 1 : est.k; ballTrack = est.track;
+      }
+      S.techCmpSlowUsed = slow;
+      const name = $("techCmpName").value.trim();
+      const R = await techRun({ kind: "file", file: S.techCmpFile, t: tcv.currentTime / slow, slow, height: H, right, ballTrack });
+      if (R) { techBusyShow(false); TB = R; TBname = name || "il confronto"; $("techCmpPick").hidden = true; $("techCapB").textContent = (name || S.techCmpFile.name) + (slow > 1 ? ` · rallentato ×${slow.toFixed(1).replace(".", ",")}` : ""); techCmpRender(); }
+    }
     finally { $("techCmpGo").disabled = false; }
   };
   const techNear = (R, dt) => R.frames.reduce((b, f, i) => (Math.abs(f.t - R.tImpact - dt) < Math.abs(R.frames[b].t - R.tImpact - dt) ? i : b), 0);
@@ -2484,6 +2511,16 @@ const Core = (() => {
       $("techCPhases").appendChild(b);
     });
     $("techCTable").innerHTML = window.Tech.compare(TA, TB).map(r => `<tr><td>${r.label}</td><td>${r.a}</td><td>${r.b}</td></tr>`).join("");
+    // the report: what to fix first (this serve's tips joined with the differences from the other), then the rest
+    const RP = window.Tech.report(TA, TB, TBname), esc = s => String(s).replace(/[<&]/g, c => c === "<" ? "&lt;" : "&amp;");
+    const tipHtml = (t, open) => `<details class="tip"${open ? " open" : ""}><summary>${t.title}</summary><p>${t.what}${t.i != null ? ` <a href="#" data-tgo="${t.i}" data-tkey="${t.key || ""}">Guarda il fotogramma</a>` : ""}</p>` +
+      (t.why ? `<p><b>Perché conta.</b> ${t.why}</p>` : "") + (t.feel ? `<p><b>Cosa sentire.</b> ${t.feel}</p>` : "") + (t.drill ? `<p><b>Esercizio.</b> ${t.drill}</p>` : "") + `</details>`;
+    $("techCReport").innerHTML = `<h3>Report: cosa sistemare, rispetto a ${esc(TBname)}</h3>` +
+      (RP.fix.length ? RP.fix.map((t, k) => tipHtml(t, k === 0)).join("") : `<p class="msg">Sulle misure confrontabili non ci sono differenze nette.</p>`) +
+      (RP.rest.length ? `<h3>Dalla tua analisi, anche</h3>` + RP.rest.map(t => tipHtml(t, false)).join("") : "") +
+      (RP.same.length ? `<h3>Già come ${esc(TBname)}</h3><ul class="good">${RP.same.map(s => `<li>${s}</li>`).join("")}</ul>` : "") +
+      (RP.good.length ? `<h3>Cosa fai bene</h3><ul class="good">${RP.good.map(t => `<li><b>${t.title}</b>: ${t.what}</li>`).join("")}</ul>` : "") +
+      `<p class="msg">Si confrontano solo altezze, tempi e gomito nel trophy: valgono anche se l'altro video è ripreso di fronte o in diagonale. «Palla davanti» e «atterraggio» restano nella tabella sotto, ma valgono solo con entrambi ripresi di lato.</p>`;
     $("techCScrub").value = 0; techCmpShow(); $("techCmpOut").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
   $("techCScrub").oninput = () => { clearInterval(techCTimer); techCTimer = null; $("techCPlay").textContent = "▶ Rallentatore ¼"; techCmpShow(); };
@@ -2558,6 +2595,65 @@ function yellowBlobs(img, R) {
     if (bw >= 3 && bh >= 3 && bw <= 40 && bh <= 50 && a >= 0.45 * bw * bh) out.push({ x: x0 + sx / a, y: y0 + sy / a, a, bw, bh });
   }
   return out;
+}
+
+// How much a video is slowed down, read from the tossed ball: in free fall it accelerates at g, so in the video it
+// accelerates at g/k² (k = video seconds per real second). tImp = the impact in VIDEO seconds, H = player's height.
+// Returns k, or null when the ball is not seen long enough on both sides of its highest point.
+async function estimateSlow(v, tImp, H, onProgress) {
+  const lm = await loadModel(), prog = onProgress || (() => {});
+  const VW = v.videoWidth, VH = v.videoHeight, full = document.createElement("canvas"); full.width = VW; full.height = VH;
+  const fg = full.getContext("2d", { willReadFrequently: true });
+  // the player over the last seconds: height in pixels (standing), the ground, the column where the ball flies
+  const poses = [];
+  for (let k = 0; k <= 10; k++) {
+    const t = tImp - 6 + 0.6 * k; if (t < 0) continue;
+    await seek(v, t); fg.drawImage(v, 0, 0); const r = lm.detect(full); if (!r.landmarks.length) continue;
+    const best = r.landmarks.map(p => p.map(q => ({ x: q.x * VW, y: q.y * VH }))).sort((a, b) => (Math.max(...b.map(q => q.y)) - Math.min(...b.map(q => q.y))) - (Math.max(...a.map(q => q.y)) - Math.min(...a.map(q => q.y))))[0];
+    poses.push(best); prog(0.02 + 0.2 * k / 10, "Capisco quanto è rallentato il video…");
+  }
+  if (poses.length < 3) return null;
+  const pct = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+  const mpp = NOSE_FRAC * H / pct(poses.map(p => Math.max(p[29].y, p[30].y) - p[0].y), 0.8);
+  const headY = Math.min(...poses.map(p => p[0].y)), bh = H / mpp, headImp = poses[poses.length - 1][0].y;
+  const x0 = Math.max(0, Math.min(...poses.map(p => Math.min(...p.map(q => q.x)))) - 0.6 * bh), x1 = Math.min(VW, Math.max(...poses.map(p => Math.max(...p.map(q => q.x)))) + 0.6 * bh);
+  const y1 = Math.min(VH, Math.max(...poses.map(p => (p[23].y + p[24].y) / 2)));
+  const col = document.createElement("canvas"), cg = col.getContext("2d", { willReadFrequently: true }), q = 2;
+  col.width = Math.max(1, Math.round((x1 - x0) / q)); col.height = Math.max(1, Math.round(y1 / q));
+  const dExp = BALL_D / mpp, cand = [], step = 1 / 30;
+  for (let t = Math.max(0, tImp - 6); t <= tImp + 1e-6; t += step) {
+    await seek(v, t); cg.drawImage(v, x0, 0, x1 - x0, y1, 0, 0, col.width, col.height);
+    for (const b of yellowBlobs(cg.getImageData(0, 0, col.width, col.height), { x: 0, y: 0 })) {
+      const d = q * Math.max(b.bw, b.bh); if (d < 0.4 * dExp || d > 2.5 * dExp) continue;
+      cand.push({ t, x: x0 + q * b.x, y: q * b.y });
+    }
+    prog(0.22 + 0.75 * (t - tImp + 6) / 6, "Capisco quanto è rallentato il video…");
+  }
+  const fit = S => { const tm = S.reduce((a, c) => a + c.t, 0) / S.length; const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], z = [0, 0, 0];
+    for (const c of S) { const u = c.t - tm, row = [1, u, u * u]; for (let r = 0; r < 3; r++) { z[r] += row[r] * c.y; for (let k = 0; k < 3; k++) A[r][k] += row[r] * row[k]; } }
+    const det = M => M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+    const D = det(A); if (Math.abs(D) < 1e-12) return null; const s = [0, 1, 2].map(k => det(A.map((r, i) => r.map((w, j) => j === k ? z[i] : w))) / D);
+    return { tm, b: s[1], c: s[2], y: t => s[0] + s[1] * (t - tm) + s[2] * (t - tm) ** 2 }; };
+  const tol = Math.max(5, 1.2 * dExp);
+  let best = null;
+  for (let it = 0; it < 5000 && cand.length >= 6; it++) {
+    const s = [0, 1, 2].map(() => cand[Math.floor(Math.random() * cand.length)]);
+    if (Math.min(Math.abs(s[0].t - s[1].t), Math.abs(s[1].t - s[2].t), Math.abs(s[0].t - s[2].t)) < 0.05) continue;
+    const F = fit(s); if (!F || F.c <= 0) continue;
+    const k = Math.sqrt(G / (2 * F.c * mpp)); if (!(k > 0.8 && k < 16)) continue;
+    const tP = F.tm - F.b / (2 * F.c); if (F.y(tP) > headY - 0.7 / mpp) continue;   // a toss peaks well above the head
+    if (tP > tImp || F.y(tImp) > headImp - 0.4 / mpp) continue;                          // and at the impact it is still up, above the head
+    const inl = cand.filter(c => Math.abs(F.y(c.t) - c.y) < tol), xs = inl.map(c => c.x);
+    if (Math.max(...xs) - Math.min(...xs) > 0.35 * bh) continue;
+    const before = new Set(inl.filter(c => c.t < tP).map(c => c.t.toFixed(3))).size, after = new Set(inl.filter(c => c.t > tP).map(c => c.t.toFixed(3))).size;
+    if (before < 3 || after < 2) continue;   // the curvature needs the ball on both sides of its top
+    if (!best || before + after > best.n) best = { n: before + after, inl };
+  }
+  prog(1, "");
+  if (!best) return null;
+  const F = fit(best.inl); if (!F || F.c <= 0) return null;
+  // the path is handed to the analysis too, in case its own search misses the ball (camera moving, ball leaving the frame)
+  return { k: Math.sqrt(G / (2 * F.c * mpp)), track: { A: F.y(F.tm), B: F.b, C: F.c, tm: F.tm, x: best.inl.reduce((a, c) => a + c.x, 0) / best.inl.length, tFirst: Math.min(...best.inl.map(c => c.t)) } };
 }
 
 async function analyze(v, o) {
@@ -2695,6 +2791,15 @@ async function analyze(v, o) {
       ball = { pts: best.inl, peakH: hOf(yPeak), tPeak: t0 + uPeak, hitH: hOf(yHit), drop: (yHit - yPeak) * mpp, x: xHit, fit: F, gp, t0 };
     }
   }
+  // not found here, but the slow-motion step saw it: its path is in video time, turn it into real time around the impact
+  if (!ball && o.ballTrack) {
+    const T = o.ballTrack, t0 = frames[iHit].t, d = K * t0 - T.tm;
+    const F = { a: T.A + T.B * d + T.C * d * d, b: K * (T.B + 2 * T.C * d) }, gp = 2 * T.C * K * K;
+    const uPeak = -F.b / gp, yPeak = F.a + F.b * uPeak + gp / 2 * uPeak * uPeak;
+    if (uPeak < 0) ball = { pts: [{ t: T.tFirst / K }], peakH: hOf(yPeak), tPeak: t0 + uPeak, hitH: hOf(F.a), drop: (F.a - yPeak) * mpp, x: T.x, fit: F, gp, t0, fromSlow: true };
+  }
+  // common sense: at the impact the ball is up at the racket, from just below the wrist to about a racket above it
+  if (ball && (ball.hitH < hitArm(frames[iHit]) - 0.1 || ball.hitH > hitArm(frames[iHit]) + 1.4)) ball = null;
 
   // 6. the measures
   const fL = frames[iLoad], fH = frames[iHit], f0 = frames[0];
@@ -2741,6 +2846,15 @@ async function analyze(v, o) {
     tLoadHit: { v: fH.t - fL.t, i: iLoad }, tTossHit: { v: fH.t - frames[iToss].t, i: iToss },
     tossPeak: ball ? { v: ball.peakH, i: iToss } : null, tossDrop: ball ? { v: ball.drop * 100, i: iHit } : null,
     tossFront: ball ? { v: fwd * (ball.x - footFront(fL)) * mpp * 100, i: iHit } : null,
+    // vertical measures: they hold from any camera direction
+    // no ball: the contact is about where the racket's sweet spot is, some 0.6 m above the wrist with the arm up
+    ballHit: ball ? { v: ball.hitH, i: iHit } : { v: hitArm(fH) + 0.6, est: true, i: iHit },
+    peakToHit: ball ? { v: fH.t - ball.tPeak, i: iHit } : null,
+    feetHit: { v: (ground - Math.max(fH.p[27].y, fH.p[28].y, fH.p[29].y, fH.p[30].y, fH.p[31].y, fH.p[32].y)) * mpp * 100, i: iHit },
+    // trophy (end of the loading): the hitting elbow above (+) or below (−) its shoulder
+    trophyElbow: { v: (fL.p[I.sh].y - fL.p[I.el].y) * mpp * 100, wrist: (fL.p[I.sh].y - fL.p[I.wr].y) * mpp * 100, i: iLoad },
+    // the tossing hand: how long before the impact it comes down below the head
+    tossArmDown: (() => { let j = -1; for (let i = iToss; i < iHit; i++) if (frames[i].p[I.twr].y < frames[i].p[0].y) j = i; return j >= 0 ? { v: fH.t - frames[j].t, i: j } : null; })(),
   };
   prog(1, "Fatto");
   return { frames, events: { iToss, iLoad, iDrop: iElb, iHit, iLand }, measures, ball, scale: { mpp, ground, height: H, right, fwd }, crop: { x: crop.x, y: crop.y, w: crop.w, h: crop.h }, tImpact: fH.t };
@@ -2780,6 +2894,21 @@ function rows(R) {
     `Partenza con i piedi a ${cm(M.stance.v)}. ${M.feetTogether.v ? "Avvicinare i piedi (pinpoint) dà più spinta verso l'alto." : "Piedi separati (platform): più stabile."}`);
   if (M.landing.v != null) add("landing", "Atterraggio", `${cm(M.landing.v)} più avanti`, M.landing.v < 20 ? ["warn", "poco avanti"] : ["ok", "bene"],
     `Atterri sul piede ${M.landing.foot}, ${cm(M.landing.v)} più avanti di dove avevi il piede davanti all'inizio: il corpo va verso il campo.` + SIDE);
+  // vertical measures, comparable with a pro filmed from any side. Pro values: one practice video each, indicative.
+  const Hh = R.scale.height || 1.8;
+  if (!M.tossPeak) out.push({ key: "tossPeak", label: "Lancio di palla", val: "palla non trovata", tag: ["info", "—"], i: M.ballHit.i,
+    note: "La palla non si vede abbastanza (esce dall'inquadratura, o il colore si confonde con lo sfondo): altezza del lancio e quanto scende non si possono calcolare." });
+  if (M.ballHit) add("ballHit", "Palla colpita a", (M.ballHit.est ? "circa " : "") + m2(M.ballHit.v), ["info", M.ballHit.est ? "stima" : "solo confronto"],
+    (M.ballHit.est ? "Palla non vista: stimata dal polso più la racchetta (circa 60 cm). " : "Altezza della palla all'impatto, dalla sua parabola. ") +
+    `${n2(M.ballHit.v / Hh)} volte la statura. Sinner in un video d'allenamento: circa 3,2 m (1,67 volte).`);
+  if (M.peakToHit) add("peakToHit", "Dal punto più alto della palla all'impatto", `${n2(M.peakToHit.v)} s`, ["info", "solo confronto"],
+    "Quanto aspetti la palla mentre scende. Sinner in un video d'allenamento: circa 0,27 s.");
+  add("feetHit", "Piedi da terra all'impatto", M.feetHit.v > 3 ? cm(M.feetHit.v) : "a terra", ["info", "solo confronto"],
+    "Il punto più basso dei piedi, sopra il terreno. Sinner in un video d'allenamento: circa 24 cm.");
+  add("trophyElbow", "Gomito nel caricamento (trophy)", M.trophyElbow.v >= 0 ? `${cm(M.trophyElbow.v)} sopra la spalla` : `${cm(-M.trophyElbow.v)} sotto la spalla`, ["info", "solo confronto"],
+    `Il gomito del braccio che colpisce rispetto alla sua spalla, quando le gambe sono più piegate; il polso è ${M.trophyElbow.wrist >= 0 ? cm(M.trophyElbow.wrist) + " sopra" : cm(-M.trophyElbow.wrist) + " sotto"} la spalla. Sinner e Alcaraz nei video: circa 13–14 cm sotto.`);
+  if (M.tossArmDown) add("tossArmDown", "Braccio del lancio", `scende ${n2(M.tossArmDown.v)} s prima dell'impatto`, ["info", "solo confronto"],
+    "Quando la mano che lancia scende sotto la testa. Tenerla su più a lungo tiene il busto girato e alto. Sinner in un video d'allenamento: circa 0,18 s.");
   add("tLoadHit", "Ritmo", `${n2(M.tLoadHit.v)} s`, ["info", "solo confronto"], `Dal caricamento all'impatto; dal braccio del lancio in alto all'impatto ${n2(M.tTossHit.v)} s.`);
   return out;
 }
@@ -2825,13 +2954,64 @@ function tips(R) {
 }
 
 // side by side: the same measures for two serves, with the difference
+// After a comparison: one report that joins the tips of this serve with what the other one does differently.
+// Only measures that hold from any camera side are compared (heights, times, trophy elbow); B is the reference.
+function report(A, B, nameB) {
+  const MA = A.measures, MB = B.measures, HA = A.scale.height || 1.8, HB = B.scale.height || 1.8, who = nameB || "il confronto";
+  const own = tips(A), fix = [], same = [], seen = new Set();
+  const tipOf = key => own.fix.find(t => t.key === key);
+  // why / what to feel / a drill for the points that come only from the comparison
+  const EXTRA = {
+    tossDrop: { why: "Più la palla cade, più in fretta passa davanti alla racchetta: un attimo di ritardo e la colpisci più bassa o fuori tempo.", feel: "Il colpo parte mentre la palla è quasi ferma in alto, non quando sta già cadendo.", drill: "Lancia senza colpire e guarda dove si ferma la palla: il punto più alto deve essere poco sopra dove arriva la racchetta col braccio disteso. 10 lanci giusti di fila, poi servi." },
+    trophyElbow: { why: "Con il gomito all'altezza della spalla la racchetta ha più spazio per cadere dietro la schiena e accelerare, e la spalla lavora in una posizione più sicura.", feel: "Nel caricamento il gomito del braccio che colpisce sale fino all'altezza della spalla: braccio e avambraccio formano una «L» con la racchetta in su.", drill: "Davanti allo specchio o al telefono: lancia e fermati nel trophy, controlla che gomito e spalla siano alla stessa altezza. 3 serie da 8, poi servi." },
+    tossArmDown: { why: "Il braccio del lancio in alto tiene le spalle inclinate e il busto girato; scendendo all'ultimo tira giù la spalla davanti e fa salire quella che colpisce.", feel: "Indica la palla con la mano del lancio finché la racchetta non parte verso l'alto.", drill: "Servizi lenti: braccio del lancio teso verso la palla, lo lasci scendere solo quando la racchetta sale. 2 serie da 10." },
+    ballHit: { why: "Più in alto colpisci, più margine hai sopra la rete e più angolo per far scendere la palla nel campo.", feel: "Raggiungi la palla col punto più alto della racchetta, braccio disteso, come per prendere qualcosa da uno scaffale alto.", drill: "Servizi a metà velocità pensando solo a «braccio lungo e su»: 2 serie da 10." },
+    feetHit: { why: "La spinta delle gambe porta in alto il corpo e aggiunge velocità alla racchetta.", feel: "Dopo il caricamento spingi come per saltare verso la palla.", drill: "Servi da fermo in caricamento, poi salta e colpisci: 10 servizi pensando solo al salto." },
+  };
+  // the toss: the comparison already gives how much lower, so its drill without a second number
+  const push = (key, title, what, size) => { const t = (key === "tossDrop" ? EXTRA[key] : tipOf(key)) || EXTRA[key] || {}; seen.add(key); fix.push({ key, i: MA[key] ? MA[key].i : null, title, what, why: t.why, feel: t.feel, drill: t.drill, size }); };
+  if (MA.tossDrop && MB.tossDrop) {
+    const d = MA.tossDrop.v - MB.tossDrop.v;
+    if (d > 20) push("tossDrop", "Lancia più basso", `La tua palla scende ${cm(MA.tossDrop.v)} prima del colpo, quella di ${who} ${cm(MB.tossDrop.v)}` +
+      (MA.peakToHit && MB.peakToHit ? ` (aspetti ${n2(MA.peakToHit.v)} s, ${n2(MB.peakToHit.v)} s ${who}).` : ".") + ` Abbassa il lancio di circa ${cm(Math.round(d / 5) * 5)}.`, d / 10);
+    else same.push(`Il lancio: la palla scende ${cm(MA.tossDrop.v)}, ${who} ${cm(MB.tossDrop.v)}.`);
+  }
+  if (MA.trophyElbow && MB.trophyElbow) {
+    const d = MB.trophyElbow.v - MA.trophyElbow.v;
+    const pos = v => v >= 0 ? `${cm(v)} sopra la spalla` : `${cm(-v)} sotto la spalla`;
+    if (d > 7) push("trophyElbow", "Alza il gomito nel caricamento", `Nel trophy il tuo gomito è ${pos(MA.trophyElbow.v)}, quello di ${who} ${pos(MB.trophyElbow.v)}. Un gomito più alto prepara una caduta della racchetta più ampia dietro la schiena.`, d / 5);
+    else same.push(`Il gomito nel trophy: tu ${pos(MA.trophyElbow.v)}, ${who} ${pos(MB.trophyElbow.v)}.`);
+  }
+  if (MA.tossArmDown && MB.tossArmDown) {
+    const d = MA.tossArmDown.v - MB.tossArmDown.v;   // seconds before the impact: more = it came down earlier
+    if (d > 0.05) push("tossArmDown", "Tieni su più a lungo il braccio del lancio", `Il tuo scende ${n2(MA.tossArmDown.v)} s prima dell'impatto, quello di ${who} ${n2(MB.tossArmDown.v)} s.`, d * 40);
+    else same.push(`Il braccio del lancio: scende ${n2(MA.tossArmDown.v)} s prima dell'impatto, ${who} ${n2(MB.tossArmDown.v)} s.`);
+  }
+  if (MA.ballHit && MB.ballHit) {
+    const ra = MA.ballHit.v / HA, rb = MB.ballHit.v / HB;
+    if (rb - ra > 0.05) push("ballHit", "Colpisci più in alto", `In proporzione alla statura colpisci a ${n2(ra)} volte la tua altezza, ${who} a ${n2(rb)}${MA.ballHit.est || MB.ballHit.est ? " (stima: una delle due palle non è vista)" : ""}. Braccio disteso e spinta delle gambe verso la palla.`, (rb - ra) * 40);
+    else same.push(`L'altezza d'impatto in proporzione alla statura: tu ${n2(ra)}, ${who} ${n2(rb)}.`);
+  }
+  if (MA.feetHit && MB.feetHit) {
+    const d = MB.feetHit.v - MA.feetHit.v;
+    if (d > 8) push("feetHit", "Spingi di più verso l'alto", `All'impatto i tuoi piedi sono a ${cm(Math.max(0, MA.feetHit.v))} da terra, quelli di ${who} a ${cm(MB.feetHit.v)}.`, d / 6);
+    else same.push(`Lo stacco da terra all'impatto: tu ${cm(Math.max(0, MA.feetHit.v))}, ${who} ${cm(Math.max(0, MB.feetHit.v))}.`);
+  }
+  fix.sort((a, b) => b.size - a.size);
+  // the tips of this serve not already covered by the comparison (forward/back ones only hold if the phone was at the side)
+  const alsoCovered = { tossDrop: ["tossDrop"], ballHit: ["elbowHit"], feetHit: ["hipLift"] };
+  for (const k of seen) for (const c of alsoCovered[k] || []) seen.add(c);
+  const rest = own.fix.filter(t => !seen.has(t.key));
+  return { fix, rest, same, good: own.good };
+}
+
 function compare(A, B) {
   const ra = rows(A), rb = rows(B), out = [];
   for (const a of ra) { const b = rb.find(x => x.key === a.key); out.push({ label: a.label, a: a.val, b: b ? b.val : "—", ia: a.i, ib: b ? b.i : null }); }
   return out;
 }
 
-window.Tech = { analyze, loadModel, joint, rows, tips, compare };
+window.Tech = { analyze, loadModel, joint, rows, tips, compare, report, estimateSlow };
 /*TECH-END*/
 </script>
 
