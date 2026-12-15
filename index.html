@@ -2373,14 +2373,16 @@ const Core = (() => {
     const txt = (t, x, y, col) => { g.font = `700 ${Math.round(20 * s)}px system-ui`; g.lineWidth = 5 * s; g.strokeStyle = "rgba(0,0,0,.8)"; g.lineJoin = "round"; g.strokeText(t, x, y); g.fillStyle = col || "#fff"; g.fillText(t, x, y); };
     const wedge = (B, a0, d, r, col) => { g.fillStyle = col; g.beginPath(); g.moveTo(...B); g.arc(B[0], B[1], r, a0, a0 + d, d < 0); g.closePath(); g.fill(); };
     const dash = (A, B) => { g.save(); g.setLineDash([7 * s, 6 * s]); g.strokeStyle = "#fff"; g.lineWidth = 2.5 * s; g.beginPath(); g.moveTo(...A); g.lineTo(...B); g.stroke(); g.restore(); };
-    // on the racket-drop frame the elbow is read in the picture (the depth estimate fails there): show the measure itself
-    const MD = R.measures.elbowDrop, dropHere = MD && MD.q === "bassa" && R.frames[MD.i] === f;
+    // The number is the angle drawn, as seen in the picture ("~" when the limb points toward the phone, so the picture
+    // shortens it). The model's depth estimate can be far off on a blurred arm (a bent elbow read as straight), and a
+    // number that contradicts the drawing only confuses. On the frame of a measure picked with «Vedi», the measure itself.
+    const FM = { kneeFront: I.kf[1], kneeBack: I.kb[1], elbowHit: I.el[1], elbowDrop: I.el[1] };
     const bend = ([a, b, c], big, col) => {
-      const j = window.Tech.joint(f.p, f.w, a, b, c), own = dropHere && b === I.el[1];
-      const v = Math.round(own ? MD.v : 180 - j.v), pre = !own && j.q === "buona" ? "" : "~";
+      const j = window.Tech.joint(f.p, f.w, a, b, c), M = focus && FM[focus] === b && R.measures[focus], own = M && R.frames[M.i] === f;
       const A = P[a], B = P[b], C = P[c], e = [B[0] - A[0], B[1] - A[1]], L1 = Math.hypot(...e), u = [C[0] - B[0], C[1] - B[1]], L2 = Math.hypot(...u);
       if (L1 < 2 || L2 < 2) return;
       const a0 = Math.atan2(e[1], e[0]); let d = Math.atan2(u[1], u[0]) - a0; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+      const v = Math.round(own ? M.v : Math.abs(d) * 180 / Math.PI), pre = (own ? M.q : j.q) === "buona" ? "" : "~";
       const r = Math.min(L1, L2) * (big ? 0.6 : 0.38);
       if (big) dash(B, [B[0] + e[0] / L1 * L2, B[1] + e[1] / L1 * L2]);
       wedge(B, a0, d, r, col);
@@ -2427,11 +2429,28 @@ const Core = (() => {
   }
 
   const f2 = v => v.toFixed(2).replace(".", ",");
+  // What the viewer shows: the box the player moves in over the whole serve (arms up included), with a margin,
+  // shaped like the canvas and kept inside the analysis crop. At most 1.8× the crop, so the picture stays sharp.
+  function techViewBox(R, aspect) {
+    const key = "_view" + aspect.toFixed(3); if (R[key]) return R[key];
+    const c = R.crop, xs = [], ys = [];
+    for (const f of R.frames) for (const q of f.p) { xs.push(q.x); ys.push(q.y); }
+    const pc = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.max(0, Math.floor(p * s.length)))]; };
+    let x0 = pc(xs, 0.01), x1 = pc(xs, 0.99), y0 = pc(ys, 0.01), y1 = pc(ys, 0.99);
+    const mh = 0.12 * (y1 - y0); x0 -= mh; x1 += mh; y0 -= 1.5 * mh; y1 += mh;
+    let w = x1 - x0, h = y1 - y0; if (w / h < aspect) w = h * aspect; else h = w / aspect;
+    const minW = Math.min(c.w, Math.max(w, c.w / 1.8)); if (w < minW) { w = minW; h = w / aspect; }
+    if (w > c.w) { w = c.w; h = w / aspect; } if (h > c.h) { h = c.h; w = h * aspect; }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const box = { x: Math.max(c.x, Math.min(c.x + c.w - w, cx - w / 2)), y: Math.max(c.y, Math.min(c.y + c.h - h, cy - h / 2)), w, h };
+    Object.defineProperty(R, key, { value: box, enumerable: false }); return box;
+  }
   function techFrame(cv, R, i, opt) {
-    const g = cv.getContext("2d"), W = cv.width, H = cv.height, f = R.frames[i], c = R.crop;
+    const g = cv.getContext("2d"), W = cv.width, H = cv.height, f = R.frames[i], c = techViewBox(R, W / H);
     g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
-    const k = Math.min(W / c.w, H / c.h), ow = c.w * k, oh = c.h * k, ox = (W - ow) / 2, oy = (H - oh) / 2;
-    g.drawImage(f.thumb, ox, oy, ow, oh);
+    // the part of the analysis crop around the player, enlarged (the picture kept for each frame covers the whole crop)
+    const k = Math.min(W / c.w, H / c.h), ow = c.w * k, oh = c.h * k, ox = (W - ow) / 2, oy = (H - oh) / 2, ts = f.thumb.width / R.crop.w;
+    g.drawImage(f.thumb, (c.x - R.crop.x) * ts, (c.y - R.crop.y) * ts, c.w * ts, c.h * ts, ox, oy, ow, oh);
     const X = x => ox + (x - c.x) * k, Y = y => oy + (y - c.y) * k, P = f.p.map(q => [X(q.x), Y(q.y)]), s = W / 560;
     if (opt.skel) {
       const seg = (list, col, lw) => { g.strokeStyle = col; g.lineWidth = lw * s; g.lineCap = "round"; for (const [a, b] of list) { g.beginPath(); g.moveTo(...P[a]); g.lineTo(...P[b]); g.stroke(); } };
@@ -2640,6 +2659,17 @@ function joint(p, w, a, b, c) {
   return { v: ang3(w[a], w[b], w[c]), q: df < 0.6 ? "media" : "bassa" };
 }
 
+// left/right pairs of the skeleton, checked as two groups: shoulders and arms, hips and legs
+const LR = [[[11, 12], [13, 14], [15, 16], [17, 18], [19, 20], [21, 22]], [[23, 24], [25, 26], [27, 28], [29, 30], [31, 32]]];
+const d2 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+// P has left and right exchanged compared with Q, for this group?
+function lrSwapped(P, Q, g) {
+  let same = 0, cross = 0;
+  for (const [l, r] of g) { same += d2(P[l], Q[l]) + d2(P[r], Q[r]); cross += d2(P[l], Q[r]) + d2(P[r], Q[l]); }
+  return cross < 0.6 * same;
+}
+function lrSwap(arrs, g) { for (const A of arrs) if (A) for (const [l, r] of g) { const t = A[l]; A[l] = A[r]; A[r] = t; } }
+
 // yellow, roundish blobs in a region (img holds just that region, top-left at R.x, R.y); sizes are checked later
 function yellowBlobs(img, R) {
   const out = [], w = img.width, h = img.height, x0 = R.x, y0 = R.y;
@@ -2775,15 +2805,21 @@ async function analyze(v, o) {
     const b1 = largest(r), b2 = largest(r2);
     const pa = b1 >= 0 ? r.landmarks[b1].map(q => ({ x: crop.x + q.x * crop.w, y: crop.y + q.y * crop.h, vis: q.visibility })) : null;
     const pb = b2 >= 0 ? r2.landmarks[b2].map(q => ({ x: crop2.x + q.x * crop2.w, y: crop2.y + q.y * crop2.h, vis: q.visibility })) : null;
+    const wa = b1 >= 0 ? r.worldLandmarks[b1].map(q => ({ x: q.x, y: q.y, z: q.z })) : null, wb = b2 >= 0 ? r2.worldLandmarks[b2].map(q => ({ x: q.x, y: q.y, z: q.z })) : null;
     if (pa && pb) {
+      // the two framings must agree on which side is left before they are averaged
+      for (const g of LR) if (lrSwapped(pb, pa, g)) lrSwap([pb, wb], g);
       p = pa.map((q, k) => ({ x: (q.x + pb[k].x) / 2, y: (q.y + pb[k].y) / 2, vis: Math.min(q.vis, pb[k].vis) }));
-      w = r.worldLandmarks[b1].map((q, k) => { const z = r2.worldLandmarks[b2][k]; return { x: (q.x + z.x) / 2, y: (q.y + z.y) / 2, z: (q.z + z.z) / 2 }; });
-    } else if (pa || pb) { p = pa || pb; w = pa ? r.worldLandmarks[b1] : r2.worldLandmarks[b2]; }
+      w = wa.map((q, k) => { const z = wb[k]; return { x: (q.x + z.x) / 2, y: (q.y + z.y) / 2, z: (q.z + z.z) / 2 }; });
+    } else if (pa || pb) { p = pa || pb; w = pa ? wa : wb; }
     frames.push({ t, p, w, thumb, blobs });
     prog(0.05 + 0.85 * k / n, `Analizzo il movimento… ${k + 1}/${n + 1}`);
   }
   const ok = frames.filter(f => f.p);
   if (ok.length < 0.7 * frames.length) throw new Error("Il giocatore si vede in troppo pochi fotogrammi.");
+  // left and right kept the same from frame to frame: when the body turns, the model can swap them for a few frames
+  // (torso drawn as an X, legs exchanged). A swap is undone when the swapped labels fit the frame before far better.
+  for (let i = 1; i < ok.length; i++) for (const g of LR) if (lrSwapped(ok[i].p, ok[i - 1].p, g)) lrSwap([ok[i].p, ok[i].w], g);
   // fill and smooth: legs and trunk on 3 frames; arms raw (they move too fast at the impact)
   for (let i = 0; i < frames.length; i++) if (!frames[i].p) { const j = frames.findIndex((f, k) => k > i && f.p), h = [...frames.slice(0, i)].reverse().find(f => f.p); frames[i].p = (h || frames[j]).p; frames[i].w = (h || frames[j]).w; frames[i].guess = true; }
   const ARMS = new Set([13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
