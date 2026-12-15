@@ -2437,6 +2437,8 @@ const Core = (() => {
     for (const f of R.frames) for (const q of f.p) { xs.push(q.x); ys.push(q.y); }
     const pc = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.max(0, Math.floor(p * s.length)))]; };
     let x0 = pc(xs, 0.01), x1 = pc(xs, 0.99), y0 = pc(ys, 0.01), y1 = pc(ys, 0.99);
+    // the ball where it is hit belongs in the picture too (it is up at the racket, above the hand)
+    const b = R.ball; if (b && b.fit) { const bx = b.x, by = b.fit.a; x0 = Math.min(x0, bx - 20); x1 = Math.max(x1, bx + 20); y0 = Math.min(y0, by - 20); }
     const mh = 0.12 * (y1 - y0); x0 -= mh; x1 += mh; y0 -= 1.5 * mh; y1 += mh;
     let w = x1 - x0, h = y1 - y0; if (w / h < aspect) w = h * aspect; else h = w / aspect;
     const minW = Math.min(c.w, Math.max(w, c.w / 1.8)); if (w < minW) { w = minW; h = w / aspect; }
@@ -2466,13 +2468,15 @@ const Core = (() => {
     }
     const b = R.ball;
     if (b && f.t <= R.tImpact + 0.005 && f.t >= b.pts[0].t - 0.02) {
-      const u = f.t - b.t0, y = b.fit.a + b.fit.b * u + b.gp / 2 * u * u, bx = X(b.x), by = Y(y);
+      const u = f.t - b.t0, y = b.fit.a + b.fit.b * u + b.gp / 2 * u * u, bx = X(b.x + (b.vx || 0) * u), by = Y(y);   // it drifts sideways too
       g.strokeStyle = "#d4ef4a"; g.lineWidth = 3 * s;
       if (by > oy + 8 * s) { g.beginPath(); g.arc(bx, by, 11 * s, 0, 7); g.stroke(); }
       else {
         const txt = "palla " + f2((R.scale.ground - y) * R.scale.mpp) + " m ↑";
+        // above the picture: a label at the top, under the time label so the two never cover each other
         g.font = `600 ${Math.round(18 * s)}px system-ui`; const w = g.measureText(txt).width + 12 * s;
-        g.fillStyle = "rgba(10,16,24,.8)"; g.fillRect(bx - w / 2, oy + 4 * s, w, 26 * s); g.fillStyle = "#d4ef4a"; g.textAlign = "center"; g.fillText(txt, bx, oy + 23 * s); g.textAlign = "left";
+        const lx = Math.max(w / 2 + 4 * s, Math.min(W - w / 2 - 4 * s, bx)), ly = Math.max(oy + 4 * s, 46 * s);
+        g.fillStyle = "rgba(10,16,24,.8)"; g.fillRect(lx - w / 2, ly, w, 26 * s); g.fillStyle = "#d4ef4a"; g.textAlign = "center"; g.fillText(txt, lx, ly + 19 * s); g.textAlign = "left";
       }
     }
     if (opt.label) { g.font = `600 ${Math.round(20 * s)}px system-ui`; const w = g.measureText(opt.label).width + 18 * s; g.fillStyle = "rgba(10,16,24,.78)"; g.fillRect(8 * s, 8 * s, w, 32 * s); g.fillStyle = "#fff"; g.fillText(opt.label, 17 * s, 31 * s); }
@@ -2701,6 +2705,13 @@ function camMove(ref, cur, mask) {
   return best;
 }
 
+// the ball's sideways position over time: a straight line (in the air nothing pushes it sideways). x at time t0, speed in px/s
+function lineX(pts, t0) {
+  const n = pts.length, tm = pts.reduce((a, c) => a + c.t, 0) / n, xm = pts.reduce((a, c) => a + c.x, 0) / n;
+  let sxx = 0, sxy = 0; for (const c of pts) { sxx += (c.t - tm) ** 2; sxy += (c.t - tm) * (c.x - xm); }
+  const vx = sxx > 1e-9 ? sxy / sxx : 0; return { x: xm + vx * (t0 - tm), vx };
+}
+
 // left/right pairs of the skeleton, checked as two groups: shoulders and arms, hips and legs
 const LR = [[[11, 12], [13, 14], [15, 16], [17, 18], [19, 20], [21, 22]], [[23, 24], [25, 26], [27, 28], [29, 30], [31, 32]]];
 const d2 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -2788,7 +2799,8 @@ async function estimateSlow(v, tImp, H, onProgress) {
   if (!best) return null;
   const F = fit(best.inl); if (!F || F.c <= 0) return null;
   // the path is handed to the analysis too, in case its own search misses the ball (camera moving, ball leaving the frame)
-  return { k: Math.sqrt(G / (2 * F.c * mpp)), track: { A: F.y(F.tm), B: F.b, C: F.c, tm: F.tm, x: best.inl.reduce((a, c) => a + c.x, 0) / best.inl.length, tFirst: Math.min(...best.inl.map(c => c.t)) } };
+  const LX = lineX(best.inl, F.tm);   // x at F.tm (video time) and its speed per video second
+  return { k: Math.sqrt(G / (2 * F.c * mpp)), track: { A: F.y(F.tm), B: F.b, C: F.c, tm: F.tm, x: LX.x, vx: LX.vx, tFirst: Math.min(...best.inl.map(c => c.t)) } };
 }
 
 async function analyze(v, o) {
@@ -2938,8 +2950,9 @@ async function analyze(v, o) {
     }
     if (best) {
       const F = fitOn(best.inl), uPeak = -F.b / gp, yPeak = yAt(F, t0 + uPeak), yHit = yAt(F, t0);
-      const xHit = best.inl.reduce((a, c) => a + c.x, 0) / best.inl.length;
-      ball = { pts: best.inl, peakH: hOf(yPeak), tPeak: t0 + uPeak, hitH: hOf(yHit), drop: (yHit - yPeak) * mpp, x: xHit, fit: F, gp, t0 };
+      // where the ball is sideways at the impact, and how fast it drifts (the toss usually goes forward)
+      const LX = lineX(best.inl, t0);
+      ball = { pts: best.inl, peakH: hOf(yPeak), tPeak: t0 + uPeak, hitH: hOf(yHit), drop: (yHit - yPeak) * mpp, x: LX.x, vx: LX.vx, fit: F, gp, t0 };
     }
   }
   // not found here, but the slow-motion step saw it: its path is in video time, turn it into real time around the impact
@@ -2947,7 +2960,8 @@ async function analyze(v, o) {
     const T = o.ballTrack, t0 = frames[iHit].t, d = K * t0 - T.tm;
     const F = { a: T.A + T.B * d + T.C * d * d, b: K * (T.B + 2 * T.C * d) }, gp = 2 * T.C * K * K;
     const uPeak = -F.b / gp, yPeak = F.a + F.b * uPeak + gp / 2 * uPeak * uPeak;
-    if (uPeak < 0) ball = { pts: [{ t: T.tFirst / K }], peakH: hOf(yPeak), tPeak: t0 + uPeak, hitH: hOf(F.a), drop: (F.a - yPeak) * mpp, x: T.x, fit: F, gp, t0, fromSlow: true };
+    if (uPeak < 0) ball = { pts: [{ t: T.tFirst / K }], peakH: hOf(yPeak), tPeak: t0 + uPeak, hitH: hOf(F.a), drop: (F.a - yPeak) * mpp,
+      x: T.x + (T.vx || 0) * d, vx: (T.vx || 0) * K, fit: F, gp, t0, fromSlow: true };
   }
   // common sense: at the impact the ball is up at the racket, from just below the wrist to about a racket above it
   if (ball && (ball.hitH < hitArm(frames[iHit]) - 0.1 || ball.hitH > hitArm(frames[iHit]) + 1.4)) ball = null;
