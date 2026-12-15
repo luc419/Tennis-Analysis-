@@ -2630,15 +2630,30 @@ const Core = (() => {
 // analyze(video, { tImpact, height (m), right (true = right-handed), onProgress }) → { frames, events, measures, ball, scale }
 // Everything is in the video's own pixels until the end, where the player's height sets the metres.
 const V = "0.10.14";
-let landmarker = null;
+let landmarker = null, vis = null;
+async function vision() {
+  if (!vis) {
+    const { FilesetResolver, PoseLandmarker } = await import(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${V}/vision_bundle.mjs`);
+    vis = { PL: PoseLandmarker, fs: await FilesetResolver.forVisionTasks(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${V}/wasm`) };
+  }
+  return vis;
+}
+const modelPath = kind => `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${kind}/float16/latest/pose_landmarker_${kind}.task`;
+// single pictures (finding the player, the slow motion): several people allowed, the largest is the server
 async function loadModel(kind = "heavy") {
   if (landmarker) return landmarker;
-  const { FilesetResolver, PoseLandmarker } = await import(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${V}/vision_bundle.mjs`);
-  const fs = await FilesetResolver.forVisionTasks(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${V}/wasm`);
-  landmarker = await PoseLandmarker.createFromOptions(fs, {
-    baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${kind}/float16/latest/pose_landmarker_${kind}.task`, delegate: "GPU" },
+  const { PL, fs } = await vision();
+  landmarker = await PL.createFromOptions(fs, { baseOptions: { modelAssetPath: modelPath(kind), delegate: "GPU" },
     runningMode: "IMAGE", numPoses: 3, minPoseDetectionConfidence: 0.3, minPosePresenceConfidence: 0.3 });
   return landmarker;
+}
+// the serve itself: "video" mode, a fresh tracker for each analysis. It follows the player from one frame to the next,
+// so a raised arm hiding the head, a fast turn or a camera zoom do not make it lose the body (picture by picture,
+// at the impact it could squash head and shoulders down onto the hips).
+async function newTracker(kind = "heavy") {
+  const { PL, fs } = await vision();
+  return PL.createFromOptions(fs, { baseOptions: { modelAssetPath: modelPath(kind), delegate: "GPU" },
+    runningMode: "VIDEO", numPoses: 1, minPoseDetectionConfidence: 0.3, minPosePresenceConfidence: 0.3, minTrackingConfidence: 0.3 });
 }
 
 const G = 9.81, BALL_D = 0.067, NOSE_FRAC = 0.91;   // nose ≈ 91% of standing height above the heel
@@ -2657,6 +2672,33 @@ function joint(p, w, a, b, c) {
   const df = Math.max(depthFrac(w, a, b), depthFrac(w, b, c));
   if (df < 0.35) return { v: ang2(p[a], p[b], p[c]), q: "buona" };
   return { v: ang3(w[a], w[b], w[c]), q: df < 0.6 ? "media" : "bassa" };
+}
+
+// How the camera moved since the first frame, from the background (the player masked out): the zoom s and the shift
+// (dx, dy, in pixels of the small picture) that make the first frame best match this one.
+const CAM_W = 96;
+function camSmall(src, VW, VH, cv) {
+  const H = Math.round(CAM_W * VH / VW); if (cv.width !== CAM_W || cv.height !== H) { cv.width = CAM_W; cv.height = H; }
+  const g = cv.getContext("2d", { willReadFrequently: true }); g.drawImage(src, 0, 0, CAM_W, H);
+  const d = g.getImageData(0, 0, CAM_W, H).data, out = new Float32Array(CAM_W * H);
+  for (let i = 0; i < out.length; i++) out[i] = 0.3 * d[4 * i] + 0.59 * d[4 * i + 1] + 0.11 * d[4 * i + 2];
+  return { a: out, w: CAM_W, h: H };
+}
+function camMove(ref, cur, mask) {
+  const { w, h } = ref, cx = w / 2, cy = h / 2;
+  const err = (sc, dx, dy) => { let e = 0, n = 0;
+    for (let y = 2; y < h - 2; y += 2) for (let x = 2; x < w - 2; x += 2) {
+      if (mask[y * w + x]) continue;
+      const rx = Math.round((x - cx - dx) / sc + cx), ry = Math.round((y - cy - dy) / sc + cy);
+      if (rx < 0 || ry < 0 || rx >= w || ry >= h || mask[ry * w + rx]) continue;
+      e += Math.abs(cur.a[y * w + x] - ref.a[ry * w + rx]); n++; }
+    return n > 50 ? e / n : 1e9; };
+  let best = { s: 1, dx: 0, dy: 0, e: err(1, 0, 0) };
+  for (const sc of [0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.3, 1.4, 1.5]) for (let dx = -12; dx <= 12; dx += 3) for (let dy = -9; dy <= 9; dy += 3) {
+    const e = err(sc, dx, dy); if (e < best.e) best = { s: sc, dx, dy, e }; }
+  for (const sc of [best.s - 0.025, best.s, best.s + 0.025]) for (let dx = best.dx - 2; dx <= best.dx + 2; dx++) for (let dy = best.dy - 2; dy <= best.dy + 2; dy++) {
+    const e = err(sc, dx, dy); if (e < best.e) best = { s: sc, dx, dy, e }; }
+  return best;
 }
 
 // left/right pairs of the skeleton, checked as two groups: shoulders and arms, hips and legs
@@ -2778,21 +2820,15 @@ async function analyze(v, o) {
   crop.w = Math.min(VW - crop.x, side); crop.h = Math.min(VH - crop.y, side);
   const S = Math.min(720, Math.round(crop.w)), SH = Math.round(S * crop.h / crop.w), cc = document.createElement("canvas"); cc.width = S; cc.height = SH;
   const cg = cc.getContext("2d");
-  // a second, 15% wider crop: the skeleton model shifts a little with the framing, the average of two framings is steadier
-  const crop2 = { x: Math.max(0, crop.x - 0.075 * crop.w), y: Math.max(0, crop.y - 0.075 * crop.h), w: 0, h: 0 };
-  crop2.w = Math.min(VW - crop2.x, crop.w * 1.15); crop2.h = Math.min(VH - crop2.y, crop.h * 1.15);
-  const S2 = Math.min(720, Math.round(crop2.w)), SH2 = Math.round(S2 * crop2.h / crop2.w), cc2 = document.createElement("canvas"); cc2.width = S2; cc2.height = SH2;
-  const cg2 = cc2.getContext("2d");
-  const largest = r => { let bi = -1, ba = -1; r.landmarks.forEach((q, i) => { const ys = q.map(z => z.y); const a = Math.max(...ys) - Math.min(...ys); if (a > ba) { ba = a; bi = i; } }); return bi; };
+  const trk = await newTracker();
+  const camCv = document.createElement("canvas");
   // 2. every frame from 1.3 s before the impact to 0.45 s after
   const dt = 1 / 60, T0 = o.tImpact - 1.3, T1 = o.tImpact + 0.45, frames = [];
   const n = Math.round((T1 - T0) / dt);
   for (let k = 0; k <= n; k++) {
     const t = T0 + k * dt; await seekR(t); fg.drawImage(v, 0, 0);
     cg.drawImage(full, crop.x, crop.y, crop.w, crop.h, 0, 0, S, SH);
-    const r = lm.detect(cc);
-    cg2.drawImage(full, crop2.x, crop2.y, crop2.w, crop2.h, 0, 0, S2, SH2);
-    const r2 = lm.detect(cc2);
+    const r = trk.detectForVideo(cc, (k + 1) * 17);
     // the ball can fly above the crop: search the whole column over the player, up to the top of the frame
     const BR = { x: Math.round(crop.x), y: 0, w: Math.round(crop.w), h: Math.round(crop.y + crop.h) }, q = VW >= 1600 ? 2 : 1;
     if (col.width !== Math.round(BR.w / q) || col.height !== Math.round(BR.h / q)) { col.width = Math.round(BR.w / q); col.height = Math.round(BR.h / q); }
@@ -2800,20 +2836,36 @@ async function analyze(v, o) {
     const blobs = yellowBlobs(colg.getImageData(0, 0, col.width, col.height), { x: 0, y: 0 })
       .map(b => ({ x: BR.x + q * b.x, y: BR.y + q * b.y, a: q * q * b.a, bw: q * b.bw, bh: q * b.bh }));
     const thumb = await createImageBitmap(cc, { resizeWidth: 360, resizeHeight: Math.round(360 * SH / S) });
-    let p = null, w = null;
-    // the server is the largest person in each crop; average the two framings when both found him
-    const b1 = largest(r), b2 = largest(r2);
-    const pa = b1 >= 0 ? r.landmarks[b1].map(q => ({ x: crop.x + q.x * crop.w, y: crop.y + q.y * crop.h, vis: q.visibility })) : null;
-    const pb = b2 >= 0 ? r2.landmarks[b2].map(q => ({ x: crop2.x + q.x * crop2.w, y: crop2.y + q.y * crop2.h, vis: q.visibility })) : null;
-    const wa = b1 >= 0 ? r.worldLandmarks[b1].map(q => ({ x: q.x, y: q.y, z: q.z })) : null, wb = b2 >= 0 ? r2.worldLandmarks[b2].map(q => ({ x: q.x, y: q.y, z: q.z })) : null;
-    if (pa && pb) {
-      // the two framings must agree on which side is left before they are averaged
-      for (const g of LR) if (lrSwapped(pb, pa, g)) lrSwap([pb, wb], g);
-      p = pa.map((q, k) => ({ x: (q.x + pb[k].x) / 2, y: (q.y + pb[k].y) / 2, vis: Math.min(q.vis, pb[k].vis) }));
-      w = wa.map((q, k) => { const z = wb[k]; return { x: (q.x + z.x) / 2, y: (q.y + z.y) / 2, z: (q.z + z.z) / 2 }; });
-    } else if (pa || pb) { p = pa || pb; w = pa ? wa : wb; }
-    frames.push({ t, p, w, thumb, blobs });
+    const small = camSmall(full, VW, VH, camCv);
+    const p = r.landmarks.length ? r.landmarks[0].map(q => ({ x: crop.x + q.x * crop.w, y: crop.y + q.y * crop.h, vis: q.visibility })) : null;
+    const w = r.worldLandmarks.length ? r.worldLandmarks[0].map(q => ({ x: q.x, y: q.y, z: q.z })) : null;
+    frames.push({ t, p, w, thumb, blobs, small });
     prog(0.05 + 0.85 * k / n, `Analizzo il movimento… ${k + 1}/${n + 1}`);
+  }
+  trk.close();
+  // The camera should stay still. If it zooms or moves, the metres worked out from the first frames no longer hold.
+  // Spotted by the body's segments suddenly 35% longer or shorter than at the start, or by the skeleton reaching an
+  // edge of the area it did not touch at the start (feet at the bottom of the frame from the first one are fine),
+  // for 3 frames in a row. Angles stay valid; heights and distances from there on are marked as not measurable.
+  let cutAt = -1;
+  {
+    // the player (now and in the first frame) is masked out, with a margin: only the background counts
+    const ref = frames.find(f => f.p && f.small); 
+    const boxMask = (mask, p, sm) => { if (!p) return; const k = sm.w / VW, xs = p.map(q => q.x * k), ys = p.map(q => q.y * k);
+      const bw = Math.max(...xs) - Math.min(...xs), bh = Math.max(...ys) - Math.min(...ys);
+      const x0 = Math.floor(Math.min(...xs) - 0.4 * bw - 2), x1 = Math.ceil(Math.max(...xs) + 0.4 * bw + 2), y0 = Math.floor(Math.min(...ys) - 0.3 * bh - 2), y1 = Math.ceil(Math.max(...ys) + 0.15 * bh + 2);
+      for (let y = Math.max(0, y0); y <= Math.min(sm.h - 1, y1); y++) for (let x = Math.max(0, x0); x <= Math.min(sm.w - 1, x1); x++) mask[y * sm.w + x] = 1; };
+    let run = 0;
+    if (ref) for (let i = 0; i < frames.length && cutAt < 0; i++) {
+      const f = frames[i]; if (!f.small || f === ref) continue;
+      if (i % 2 && i !== frames.length - 1) continue;   // every other frame is enough
+      const mask = new Uint8Array(f.small.w * f.small.h); boxMask(mask, ref.p, ref.small); boxMask(mask, f.p, f.small);
+      const m = camMove(ref.small, f.small, mask);
+      f.cam = m;
+      const moved = Math.abs(m.s - 1) > 0.06 || Math.abs(m.dx) > 0.05 * f.small.w || Math.abs(m.dy) > 0.05 * f.small.h;
+      run = moved ? run + 1 : 0; if (run >= 2) cutAt = Math.max(0, i - 2);
+    }
+    for (const f of frames) delete f.small;
   }
   const ok = frames.filter(f => f.p);
   if (ok.length < 0.7 * frames.length) throw new Error("Il giocatore si vede in troppo pochi fotogrammi.");
@@ -2955,8 +3007,16 @@ async function analyze(v, o) {
     // the tossing hand: how long before the impact it comes down below the head
     tossArmDown: (() => { let j = -1; for (let i = iToss; i < iHit; i++) if (frames[i].p[I.twr].y < frames[i].p[0].y) j = i; return j >= 0 ? { v: fH.t - frames[j].t, i: j } : null; })(),
   };
+  // after a zoom or a camera move: what needs the metres of the first frames is not measurable from that frame on
+  if (cutAt >= 0) {
+    const BALLK = ["tossPeak", "tossDrop", "tossFront", "peakToHit", "ballHit"];
+    for (const k of ["hipDrop", "hipLift", "airborne", "wristHit", "feetHit", "landing", "trophyElbow", "stance", "feetTogether", ...BALLK]) {
+      const m = measures[k]; if (!m) continue;
+      if ((BALLK.includes(k) && cutAt <= iHit) || (m.i != null && m.i >= cutAt)) m.bad = true;
+    }
+  }
   prog(1, "Fatto");
-  return { frames, events: { iToss, iLoad, iDrop: iElb, iHit, iLand }, measures, ball, scale: { mpp, ground, height: H, right, fwd }, crop: { x: crop.x, y: crop.y, w: crop.w, h: crop.h }, tImpact: fH.t };
+  return { frames, events: { iToss, iLoad, iDrop: iElb, iHit, iLand }, measures, ball, camCut: cutAt >= 0 ? frames[cutAt].t - fH.t : null, scale: { mpp, ground, height: H, right, fwd }, crop: { x: crop.x, y: crop.y, w: crop.w, h: crop.h }, tImpact: fH.t };
 }
 
 // From the measures to words: the rows of the "measures" list and the tips (why it matters, what to feel, a drill).
@@ -2969,7 +3029,12 @@ const SIDE = " Vale con il telefono di lato al campo: se riprendi da dietro o di
 // one row per measure: label, value, verdict, frame to jump to, reliability, the reference band if there is one
 function rows(R) {
   const M = R.measures, out = [];
-  const add = (key, label, val, tag, note, extra) => { if (M[key] == null || M[key].v == null) return; out.push(Object.assign({ key, label, val, tag, note, i: M[key].i, q: M[key].q }, extra || {})); };
+  const add = (key, label, val, tag, note, extra) => { if (M[key] == null || M[key].v == null) return;
+    if (M[key].bad) { out.push({ key, label, val: "non misurabile", tag: ["info", "inquadratura cambiata"], note: "La ripresa zooma o si muove prima di questo momento: le misure in metri non valgono più.", i: M[key].i }); return; }
+    out.push(Object.assign({ key, label, val, tag, note, i: M[key].i, q: M[key].q }, extra || {})); };
+  if (R.camCut != null) out.push({ key: "camera", label: "Inquadratura", val: R.camCut < 0 ? `cambia ${n2(-R.camCut)} s prima dell'impatto` : `cambia ${n2(R.camCut)} s dopo l'impatto`, tag: ["warn", "attenzione"],
+    i: R.frames.findIndex(f => f.t >= R.tImpact + R.camCut - 1e-6),
+    note: "Lì la ripresa zooma o si muove (o il giocatore esce dall'inquadratura). Lo scheletro continua a seguirlo e gli angoli restano validi; altezze e distanze da quel momento in poi non si possono misurare." });
   const kf = M.kneeFront.v;
   add("kneeFront", "Gamba davanti piegata nel caricamento", `${n0(kf)}° ± 4°`, kf < 55 ? ["warn", "poco"] : kf > 80 ? ["info", "tanto"] : ["ok", "bene"],
     "Quanto si piega al massimo il ginocchio mentre la palla sale (0° = gamba dritta). Riferimento negli studi: circa 55–75° (64° in media). Analizzando più volte lo stesso servizio la misura varia di circa 4°.", { scale: { v: kf, lo: 0, hi: 100, band: [55, 75] } });
@@ -3021,17 +3086,17 @@ function tips(R) {
     why: "Le gambe spingono il corpo verso l'alto e mettono in moto busto, spalla e braccio uno dopo l'altro. In un test, chi piegava di più (75° contro 56°) muoveva la racchetta circa 3 km/h più veloce.",
     feel: "Mentre la palla sale, senti il peso scendere sulla gamba davanti, come prima di un salto. Poi spingi in su, verso la palla.",
     drill: "«Caricamento e pausa»: lancia, fermati un secondo con le ginocchia piegate e la racchetta in alto, poi servi. 3 serie da 8." });
-  if (M.tossDrop && M.tossDrop.v > 50) fix.push({ i: M.tossDrop.i, key: "tossDrop", title: `La palla scende di ${cm(M.tossDrop.v)} prima del colpo`,
+  if (M.tossDrop && !M.tossDrop.bad && M.tossDrop.v > 50) fix.push({ i: M.tossDrop.i, key: "tossDrop", title: `La palla scende di ${cm(M.tossDrop.v)} prima del colpo`,
     what: `Il lancio arriva a ${m2(M.tossPeak.v)}, colpisci a ${m2(R.ball.hitH)}.`,
     why: "Più la palla cade, più in fretta passa davanti alla racchetta: un attimo di ritardo e la colpisci più bassa o fuori tempo. Vicino al punto più alto il tempo è più facile e il servizio più costante.",
     feel: "Il colpo parte mentre la palla è quasi ferma in alto, non quando sta già cadendo.",
     drill: `Lancia senza colpire e guarda dove si ferma la palla: abbassa il lancio di circa ${cm(Math.max(10, M.tossDrop.v - 35))}, finché il punto più alto è poco sopra dove arriva la racchetta col braccio disteso.` });
-  if (M.tossFront && M.tossFront.v < 10) fix.push({ i: M.tossFront.i, key: "tossFront", title: "Lancia la palla più avanti, dentro il campo",
+  if (M.tossFront && !M.tossFront.bad && M.tossFront.v < 10) fix.push({ i: M.tossFront.i, key: "tossFront", title: "Lancia la palla più avanti, dentro il campo",
     what: M.tossFront.v >= 0 ? `Ora solo ${cm(M.tossFront.v)} davanti al piede.` : `Ora ${cm(-M.tossFront.v)} dietro il piede davanti.`,
     why: "Con la palla davanti, il corpo va verso il campo e la spinta delle gambe diventa velocità. Con la palla sopra la testa o dietro, ti inarchi e la spinta va solo in su.",
     feel: "Devi «inseguire» la palla in avanti: cadendo verso il campo la colpisci.",
     drill: "Lancia e lascia cadere: la palla deve atterrare 30–60 cm davanti al piede, dentro il campo. 10 lanci di fila nel punto giusto, poi servi." });
-  if (!M.airborne.v) fix.push({ i: M.hipLift.i, key: "hipLift", title: "Spingi verso l'alto fino a staccarti da terra",
+  if (!M.airborne.bad && !M.airborne.v) fix.push({ i: M.hipLift.i, key: "hipLift", title: "Spingi verso l'alto fino a staccarti da terra",
     what: "All'impatto hai ancora i piedi a terra.", why: "La spinta delle gambe aggiunge velocità e alza il punto d'impatto.",
     feel: "Dopo il caricamento, spingi come per saltare verso la palla.", drill: "Servi da fermo in caricamento, poi salta e colpisci: 10 servizi concentrandoti solo sul salto." });
   if (M.elbowHit.v > 35 && M.elbowHit.q === "buona") fix.push({ i: M.elbowHit.i, key: "elbowHit", title: "Colpisci con il braccio disteso",
@@ -3040,13 +3105,13 @@ function tips(R) {
   if (M.elbowDrop.v < 85 && M.elbowDrop.q !== "bassa") fix.push({ i: M.elbowDrop.i, key: "elbowDrop", title: "Lascia cadere di più la racchetta dietro la schiena",
     what: `Il gomito si piega al massimo di ${n0(M.elbowDrop.v)}°.`, why: "Una racchetta che scende di più dietro la schiena ha più strada per accelerare verso la palla.",
     feel: "Rilassa spalla e polso: la racchetta deve «cadere» da sola dietro di te.", drill: "Parti con la racchetta già dietro la schiena e servi da lì: 10 servizi." });
-  if (M.landing.v != null && M.landing.v < 20) fix.push({ i: M.landing.i, key: "landing", title: "Atterra più dentro il campo",
+  if (M.landing.v != null && !M.landing.bad && M.landing.v < 20) fix.push({ i: M.landing.i, key: "landing", title: "Atterra più dentro il campo",
     what: `Ora ${cm(M.landing.v)} più avanti del piede di partenza.`, why: "Atterrare dentro il campo vuol dire che il corpo è andato verso la palla e verso la rete, non solo in su.",
     feel: "Dopo il colpo il corpo continua in avanti: il primo passo è già verso la rete.", drill: "Metti un segno 50 cm dentro la riga di fondo e atterra oltre il segno: 10 servizi." });
   // done well
-  if (M.airborne.v) good.push({ i: M.hipLift.i, key: "hipLift", title: "Buona spinta verso l'alto", what: `all'impatto sei staccato da terra e le anche sono salite di ${cm(M.hipLift.v)}.` });
-  if (M.tossFront && M.tossFront.v >= 10 && M.tossFront.v <= 100) good.push({ i: M.tossFront.i, key: "tossFront", title: "Palla davanti al corpo", what: `${cm(M.tossFront.v)} davanti al piede, così il corpo va verso il campo.` });
-  if (M.landing.v != null && M.landing.v >= 20) good.push({ i: M.landing.i, key: "landing", title: "Atterri dentro il campo", what: `${cm(M.landing.v)} più avanti di dove sei partito.` });
+  if (M.airborne.v && !M.airborne.bad) good.push({ i: M.hipLift.i, key: "hipLift", title: "Buona spinta verso l'alto", what: `all'impatto sei staccato da terra e le anche sono salite di ${cm(M.hipLift.v)}.` });
+  if (M.tossFront && !M.tossFront.bad && M.tossFront.v >= 10 && M.tossFront.v <= 100) good.push({ i: M.tossFront.i, key: "tossFront", title: "Palla davanti al corpo", what: `${cm(M.tossFront.v)} davanti al piede, così il corpo va verso il campo.` });
+  if (M.landing.v != null && !M.landing.bad && M.landing.v >= 20) good.push({ i: M.landing.i, key: "landing", title: "Atterri dentro il campo", what: `${cm(M.landing.v)} più avanti di dove sei partito.` });
   if (M.elbowHit.v <= 35) good.push({ i: M.elbowHit.i, key: "elbowHit", title: "Braccio quasi disteso all'impatto", what: `gomito piegato solo di ${n0(M.elbowHit.v)}°.` });
   if (M.elbowDrop.v >= 85 && M.elbowDrop.q !== "bassa") good.push({ i: M.elbowDrop.i, key: "elbowDrop", title: "Racchetta ben dietro la schiena", what: `gomito piegato fino a ${n0(M.elbowDrop.v)}°.` });
   return { fix, good: good.slice(0, 3) };
@@ -3058,6 +3123,7 @@ function tips(R) {
 function report(A, B, nameB) {
   const MA = A.measures, MB = B.measures, HA = A.scale.height || 1.8, HB = B.scale.height || 1.8, who = nameB || "il confronto";
   const own = tips(A), fix = [], same = [], seen = new Set();
+  const ok2 = k => MA[k] && MB[k] && !MA[k].bad && !MB[k].bad;   // both measured, neither after a camera change
   const tipOf = key => own.fix.find(t => t.key === key);
   // why / what to feel / a drill for the points that come only from the comparison
   const EXTRA = {
@@ -3069,29 +3135,29 @@ function report(A, B, nameB) {
   };
   // the toss: the comparison already gives how much lower, so its drill without a second number
   const push = (key, title, what, size) => { const t = (key === "tossDrop" ? EXTRA[key] : tipOf(key)) || EXTRA[key] || {}; seen.add(key); fix.push({ key, i: MA[key] ? MA[key].i : null, title, what, why: t.why, feel: t.feel, drill: t.drill, size }); };
-  if (MA.tossDrop && MB.tossDrop) {
+  if (ok2("tossDrop")) {
     const d = MA.tossDrop.v - MB.tossDrop.v;
     if (d > 20) push("tossDrop", "Lancia più basso", `La tua palla scende ${cm(MA.tossDrop.v)} prima del colpo, quella di ${who} ${cm(MB.tossDrop.v)}` +
       (MA.peakToHit && MB.peakToHit ? ` (aspetti ${n2(MA.peakToHit.v)} s, ${n2(MB.peakToHit.v)} s ${who}).` : ".") + ` Abbassa il lancio di circa ${cm(Math.round(d / 5) * 5)}.`, d / 10);
     else same.push(`Il lancio: la palla scende ${cm(MA.tossDrop.v)}, ${who} ${cm(MB.tossDrop.v)}.`);
   }
-  if (MA.trophyElbow && MB.trophyElbow) {
+  if (ok2("trophyElbow")) {
     const d = MB.trophyElbow.v - MA.trophyElbow.v;
     const pos = v => v >= 0 ? `${cm(v)} sopra la spalla` : `${cm(-v)} sotto la spalla`;
     if (d > 7) push("trophyElbow", "Alza il gomito nel caricamento", `Nel trophy il tuo gomito è ${pos(MA.trophyElbow.v)}, quello di ${who} ${pos(MB.trophyElbow.v)}. Un gomito più alto prepara una caduta della racchetta più ampia dietro la schiena.`, d / 5);
     else same.push(`Il gomito nel trophy: tu ${pos(MA.trophyElbow.v)}, ${who} ${pos(MB.trophyElbow.v)}.`);
   }
-  if (MA.tossArmDown && MB.tossArmDown) {
+  if (ok2("tossArmDown")) {
     const d = MA.tossArmDown.v - MB.tossArmDown.v;   // seconds before the impact: more = it came down earlier
     if (d > 0.05) push("tossArmDown", "Tieni su più a lungo il braccio del lancio", `Il tuo scende ${n2(MA.tossArmDown.v)} s prima dell'impatto, quello di ${who} ${n2(MB.tossArmDown.v)} s.`, d * 40);
     else same.push(`Il braccio del lancio: scende ${n2(MA.tossArmDown.v)} s prima dell'impatto, ${who} ${n2(MB.tossArmDown.v)} s.`);
   }
-  if (MA.ballHit && MB.ballHit) {
+  if (ok2("ballHit")) {
     const ra = MA.ballHit.v / HA, rb = MB.ballHit.v / HB;
     if (rb - ra > 0.05) push("ballHit", "Colpisci più in alto", `In proporzione alla statura colpisci a ${n2(ra)} volte la tua altezza, ${who} a ${n2(rb)}${MA.ballHit.est || MB.ballHit.est ? " (stima: una delle due palle non è vista)" : ""}. Braccio disteso e spinta delle gambe verso la palla.`, (rb - ra) * 40);
     else same.push(`L'altezza d'impatto in proporzione alla statura: tu ${n2(ra)}, ${who} ${n2(rb)}.`);
   }
-  if (MA.feetHit && MB.feetHit) {
+  if (ok2("feetHit")) {
     const d = MB.feetHit.v - MA.feetHit.v;
     if (d > 8) push("feetHit", "Spingi di più verso l'alto", `All'impatto i tuoi piedi sono a ${cm(Math.max(0, MA.feetHit.v))} da terra, quelli di ${who} a ${cm(MB.feetHit.v)}.`, d / 6);
     else same.push(`Lo stacco da terra all'impatto: tu ${cm(Math.max(0, MA.feetHit.v))}, ${who} ${cm(Math.max(0, MB.feetHit.v))}.`);
