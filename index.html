@@ -1385,7 +1385,8 @@ const Core = (() => {
     $("btnPlay").textContent = !S.analyzing ? "Analizza dall'inizio" : S.userPaused ? "Riprendi" : "Pausa";
     const t = video.currentTime || 0, d = video.duration || 0;
     // always there with a video open (greyed out while analysing), so nothing jumps around while you scrub
-    $("btnHere").disabled = S.mode !== "file" || S.analyzing || !(t > 0.05 && t < d - 0.05);
+    // also usable while paused: it restarts the analysis from the frame on screen
+    $("btnHere").disabled = S.mode !== "file" || (S.analyzing && !S.userPaused) || !(t > 0.05 && t < d - 0.05);
   }
   const fmtTime = s => { const m = Math.floor(s / 60), r = s - 60 * m; return m + ":" + r.toFixed(2).padStart(5, "0").replace(".", ","); };
   function showTime() {
@@ -2096,7 +2097,10 @@ const Core = (() => {
     else { S.userPaused = false; video.playbackRate = Number($("rateSel").value) || 1; video.play().catch(() => {}); }
     setPlayLabel();
   };
-  $("btnHere").onclick = () => { if (S.mode === "file" && !S.analyzing) startAnalysis(video.currentTime || 0); };
+  $("btnHere").onclick = () => {
+    if (S.mode !== "file" || (S.analyzing && !S.userPaused)) return;
+    const t = video.currentTime || 0; stopAnalysis(); startAnalysis(t);
+  };
   $("btnFwd").onclick = () => stepFrame(1);
   $("btnBack").onclick = () => stepFrame(-1);
   $("seek").oninput = e => {
